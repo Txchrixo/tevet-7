@@ -203,6 +203,37 @@ async def get_tenant_context(request: Request) -> TenantContext:
     )
 
 
+def require_legacy_identity_allowed(request: Request) -> None:
+    """Gate for the legacy "identity from the body/query" path.
+
+    Dual-mode endpoints call this right before trusting caller-supplied
+    identity fields. It raises 401 unless BOTH hold:
+
+    - ``ALLOW_LEGACY_BODY_IDENTITY`` is on (off by default, refused in
+      production), and
+    - the request carries no ``Authorization`` header at all. A header
+      with a bad or expired token must never fall back to the body:
+      that would turn "invalid token" into "trust whatever you claim".
+    """
+    from app.config import get_settings
+
+    has_auth_header = bool(
+        request.headers.get("Authorization") or request.headers.get("authorization")
+    )
+    if has_auth_header:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="invalid or expired token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if not get_settings().allow_legacy_body_identity:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authorization: Bearer <jwt> required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
 def try_get_tenant_context(request: Request) -> TenantContext | None:
     """Non-async variant: return the TenantContext if a valid JWT is
     present, else ``None`` (no raise).

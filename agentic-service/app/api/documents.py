@@ -53,7 +53,11 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Upload
 from fastapi.encoders import jsonable_encoder
 from sqlalchemy import func, select
 
-from app.auth.dependencies import TenantContext, try_get_tenant_context
+from app.auth.dependencies import (
+    TenantContext,
+    require_legacy_identity_allowed,
+    try_get_tenant_context,
+)
 from app.db_seed import (
     delete_document,
     document_chunks,
@@ -94,6 +98,8 @@ def _resolve_doc_context(
         # → producer_id stays None (tenant-wide).
         pid = jwt_ctx.producer_id if jwt_ctx.role == "producer" else None
         return jwt_ctx.tenant_id, pid
+    # Legacy form/query identity: off unless ALLOW_LEGACY_BODY_IDENTITY.
+    require_legacy_identity_allowed(request)
     return fallback_tenant_id, fallback_producer_id
 
 

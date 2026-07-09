@@ -173,6 +173,20 @@ class Settings(BaseSettings):
         description="Seed the demo tenant + demo accounts on startup.",
     )
 
+    # Legacy "identity in the request body" path (identity_id / role /
+    # producer_id in the JSON body, ``admin=true`` query param). It lets
+    # ANY caller claim to be admin, so it is OFF by default and refused at
+    # boot in production. Turn it on only on a local machine to run the
+    # eval harness (``ALLOW_LEGACY_BODY_IDENTITY=true``).
+    allow_legacy_body_identity: bool = Field(
+        default=False,
+        description="Accept caller identity from the request body (eval only, never in production).",
+    )
+
+    # Time budget for one agent-generated SQL query. Past it the query is
+    # aborted at the database level (see app/connectors/query_guard.py).
+    sql_timeout_seconds: float = Field(default=10.0, gt=0)
+
     # ── Runtime ──────────────────────────────────────────────────────────────
     env: Literal["development", "staging", "production"] = Field(default="development")
     log_level: str = Field(default="INFO")
@@ -209,6 +223,11 @@ class Settings(BaseSettings):
             errors.append(
                 "ENABLE_DEMO_SEED is true - demo accounts (public "
                 "credentials) must not be seeded in production."
+            )
+        if self.allow_legacy_body_identity:
+            errors.append(
+                "ALLOW_LEGACY_BODY_IDENTITY is true - any caller could claim "
+                "the admin role from the request body."
             )
         return errors
 

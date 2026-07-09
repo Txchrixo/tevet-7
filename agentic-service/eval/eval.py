@@ -567,8 +567,8 @@ async def main() -> int:
             print(
                 f"ERROR: Tevet-7 backend at {HEALTH_URL} is unreachable ({exc}).\n"
                 "Start it with:\n"
-                "  cd agentic-service && python3 -m uvicorn app.main:app "
-                "--host 0.0.0.0 --port 8001 --reload",
+                "  cd agentic-service && ALLOW_LEGACY_BODY_IDENTITY=true "
+                "python3 -m uvicorn app.main:app --host 127.0.0.1 --port 8001",
                 file=sys.stderr,
             )
             return 2
@@ -608,8 +608,8 @@ async def main() -> int:
             print(f"ERROR: {exc}", file=sys.stderr)
             print(
                 "Start the backend with:\n"
-                "  cd agentic-service && python3 -m uvicorn app.main:app "
-                "--host 0.0.0.0 --port 8001 --reload",
+                "  cd agentic-service && ALLOW_LEGACY_BODY_IDENTITY=true "
+                "python3 -m uvicorn app.main:app --host 127.0.0.1 --port 8001",
                 file=sys.stderr,
             )
             return 2

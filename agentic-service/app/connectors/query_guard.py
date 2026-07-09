@@ -1,0 +1,92 @@
+"""Execution guards for agent-generated SELECTs: read-only + time limit.
+
+The sqlglot rewriter decides WHAT a query may read. These helpers bound
+HOW it runs, at the database level, so a query that slips past the
+rewriter still cannot write and cannot run forever:
+
+- SQLite: ``PRAGMA query_only`` makes the connection refuse any write for
+  the duration of the query, and a progress handler aborts the statement
+  once the deadline passes (a recursive CTE or a cross join of large
+  tables otherwise blocks the worker thread indefinitely).
+- Postgres: the query runs in a ``READ ONLY`` transaction with a
+  ``statement_timeout``. Both are ``SET LOCAL``-scoped, so they end with
+  the transaction and never leak to other users of the pool.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+# SQLite calls the progress handler every N virtual-machine instructions.
+_SQLITE_PROGRESS_STEPS = 10_000
+
+
+class QueryTimeoutError(Exception):
+    """Raised when a read query exceeds its time budget."""
+
+
+def _timeout_seconds() -> float:
+    from app.config import get_settings
+
+    return float(get_settings().sql_timeout_seconds)
+
+
+async def run_readonly_sqlite(
+    engine: AsyncEngine, sql: str, params: dict[str, Any] | None = None
+) -> tuple[list[str], list[list[Any]]]:
+    """Run ``sql`` on SQLite in query-only mode with a deadline."""
+    timeout = _timeout_seconds()
+    async with engine.connect() as conn:
+        raw = await conn.get_raw_connection()
+        driver = raw.driver_connection  # aiosqlite.Connection
+        deadline = time.monotonic() + timeout
+
+        def _abort_when_late() -> int:
+            # Non-zero tells SQLite to interrupt the running statement.
+            return 1 if time.monotonic() > deadline else 0
+
+        await conn.execute(text("PRAGMA query_only = 1"))
+        await driver.set_progress_handler(_abort_when_late, _SQLITE_PROGRESS_STEPS)
+        try:
+            result = await conn.execute(text(sql), params or {})
+            columns = list(result.keys())
+            rows = [list(r) for r in result.fetchall()]
+        except Exception as exc:
+            if time.monotonic() > deadline and "interrupt" in str(exc).lower():
+                raise QueryTimeoutError(
+                    f"query exceeded the {timeout:g}s time limit"
+                ) from exc
+            raise
+        finally:
+            # The engine is shared with the app's own writes: restore it.
+            await driver.set_progress_handler(None, _SQLITE_PROGRESS_STEPS)
+            await conn.execute(text("PRAGMA query_only = 0"))
+    return columns, rows
+
+
+async def run_readonly_postgres(
+    engine: AsyncEngine, sql: str, params: dict[str, Any] | None = None
+) -> tuple[list[str], list[list[Any]]]:
+    """Run ``sql`` on Postgres in a read-only transaction with a timeout."""
+    timeout_ms = int(_timeout_seconds() * 1000)
+    async with engine.connect() as conn:
+        async with conn.begin() as tx:
+            await conn.execute(text("SET TRANSACTION READ ONLY"))
+            await conn.execute(text(f"SET LOCAL statement_timeout = {timeout_ms}"))
+            try:
+                result = await conn.execute(text(sql), params or {})
+                columns = list(result.keys())
+                rows = [list(r) for r in result.fetchall()]
+            except Exception as exc:
+                if "statement timeout" in str(exc).lower():
+                    raise QueryTimeoutError(
+                        f"query exceeded the {timeout_ms / 1000:g}s time limit"
+                    ) from exc
+                raise
+            finally:
+                await tx.rollback()
+    return columns, rows

@@ -45,6 +45,7 @@ tables:
   - name: producers
     description: "Comptes producteurs de la marketplace Drive Producteur."
     tenant_scope_column: id                       # a producer can only see their own row
+    scope_column_aliases: {producer_id: id}      # role scope producer_id -> this table's id
     allowed_for_roles: [producer, admin]
     columns:
       - {name: id,           type: integer,  description: "Identifiant unique du producteur (SCOPE COLUMN)."}

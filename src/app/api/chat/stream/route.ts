@@ -17,7 +17,15 @@ export async function POST(req: NextRequest) {
   // Session-derived token: the browser never holds the backend JWT, so
   // any client-sent Authorization header is ignored on purpose.
   const access = await getBackendAccessToken(req);
-  if (access) headers.set("authorization", `Bearer ${access}`);
+  // No session, no forward: never let an anonymous browser request reach
+  // the backend, where identity fields in the body could be trusted.
+  if (!access) {
+    return new Response(JSON.stringify({ error: "unauthenticated" }), {
+      status: 401,
+      headers: { "content-type": "application/json" },
+    });
+  }
+  headers.set("authorization", `Bearer ${access}`);
   headers.set("content-type", "application/json");
   headers.set("accept", "text/event-stream");
 

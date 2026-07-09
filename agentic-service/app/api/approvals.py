@@ -67,7 +67,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 
 from app.agents.ops_copilot import OpsCopilotAgent
-from app.auth.dependencies import TenantContext, try_get_tenant_context
+from app.auth.dependencies import (
+    TenantContext,
+    require_legacy_identity_allowed,
+    try_get_tenant_context,
+)
 from app.db_seed import approval_requests, get_engine, producer_onboardings
 from app.tracing import get_tracer
 
@@ -120,6 +124,8 @@ def _resolve_admin_context(
         tenant_id = jwt_ctx.tenant_id or fallback_tenant_id
         identity_id = jwt_ctx.email or fallback_identity
         return is_admin, tenant_id, identity_id
+    # Legacy ``admin=true`` path: off unless ALLOW_LEGACY_BODY_IDENTITY.
+    require_legacy_identity_allowed(request)
     return bool(fallback_admin), fallback_tenant_id, fallback_identity
 
 

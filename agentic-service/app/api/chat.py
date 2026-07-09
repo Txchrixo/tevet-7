@@ -48,7 +48,11 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.agents.orchestrator import AgentOrchestrator
-from app.auth.dependencies import TenantContext, try_get_tenant_context
+from app.auth.dependencies import (
+    TenantContext,
+    require_legacy_identity_allowed,
+    try_get_tenant_context,
+)
 from app.connectors.factory import TenantNotOnboardedError, get_connector_for_tenant
 from app.connectors.sqlite_connector import SqliteConnector
 from app.tools.forecast_tool import ForecastTool
@@ -180,7 +184,9 @@ async def chat(req: ChatRequest, request: Request) -> dict[str, Any]:
         )
     else:
         # Legacy body path - used by the eval (eval/eval.py sends body
-        # identity without an Authorization header).
+        # identity without an Authorization header). Off unless
+        # ALLOW_LEGACY_BODY_IDENTITY is set; never in production.
+        require_legacy_identity_allowed(request)
         if not req.identity_id or not req.role:
             raise HTTPException(
                 status_code=401,
@@ -534,6 +540,11 @@ async def chat_stream(req: ChatRequest, request: Request) -> StreamingResponse:
                 identity_id = jwt_ctx.email or f"user_{jwt_ctx.user_id}"
                 tenant_id = jwt_ctx.tenant_id
             else:
+                try:
+                    require_legacy_identity_allowed(request)
+                except HTTPException:
+                    yield f"data: {json_mod.dumps({'type': 'error', 'message': 'auth required'})}\n\n"
+                    return
                 if not req.identity_id or not req.role:
                     yield f"data: {json_mod.dumps({'type': 'error', 'message': 'auth required'})}\n\n"
                     return

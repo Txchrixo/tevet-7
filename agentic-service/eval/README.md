@@ -66,6 +66,17 @@ A case **passes** iff all applicable assertions pass.
 The Tevet-7 backend must be running on port 8001 (see
 `agentic-service/run.sh` or `mini-services/tevet7-backend`).
 
+The eval sends the caller identity in the request body (no JWT). That path
+is **off by default** because it lets any caller claim the admin role.
+Start the backend with it switched on, on your own machine only:
+
+```bash
+cd agentic-service && ALLOW_LEGACY_BODY_IDENTITY=true python3 -m uvicorn app.main:app --host 127.0.0.1 --port 8001
+```
+
+Without it every case gets a 401. Never set it in a deployed environment:
+the backend refuses to boot with it when `ENV=production`.
+
 ```bash
 cd agentic-service
 python3 eval/eval.py

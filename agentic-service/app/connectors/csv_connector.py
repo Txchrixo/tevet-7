@@ -32,6 +32,7 @@ import sqlglot
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from app.connectors.query_guard import run_readonly_sqlite
 from app.connectors.base import ActionResult, Connector, QueryResult
 
 logger = logging.getLogger("tevet7.connectors.csv")
@@ -268,15 +269,9 @@ class CsvConnector(Connector):
                 f"execute_readonly_query rejected non-SELECT statement: {type(ast).__name__}"
             )
 
-        async with self.engine.connect() as conn:
-            stmt = text(sql)
-            if params:
-                result = await conn.execute(stmt, params)
-            else:
-                result = await conn.execute(stmt)
-            columns: list[str] = list(result.keys())
-            rows: list[Any] = [list(r) for r in result.fetchall()]
-            rowcount = len(rows)
+        # Read-only + time limit enforced by the database itself.
+        columns, rows = await run_readonly_sqlite(self.engine, sql, params)
+        rowcount = len(rows)
         return QueryResult(
             columns=columns,
             rows=rows,

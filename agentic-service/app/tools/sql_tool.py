@@ -487,7 +487,48 @@ _FORBIDDEN_FUNCTIONS = {
     "readfile",
     "unlink",
     "fsync",
+    "set_config",
+    "current_setting",
+    "randomblob",
+    "zeroblob",
+    "fts3_tokenizer",
 }
+
+# Functions a generated query MAY call, by sqlglot ``sql_name()`` (typed
+# functions) or upper-cased name (unknown "anonymous" functions). Anything
+# else is refused. An allowlist, not a denylist: a denylist always misses
+# one (``set_config`` rewrote a Postgres RLS setting from inside a plain
+# SELECT; ``randomblob(1e9)`` exhausts memory). Pure, side-effect-free
+# functions only: aggregates, math, strings, dates, conditionals, windows.
+_ALLOWED_FUNCTIONS = {
+    # aggregates
+    "SUM", "AVG", "MIN", "MAX", "COUNT", "TOTAL", "GROUP_CONCAT", "MEDIAN",
+    "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "VARIANCE", "VARIANCE_POP",
+    # math
+    "ROUND", "ABS", "SIGN", "CEIL", "FLOOR", "POWER", "SQRT", "EXP", "LN",
+    "LOG", "GREATEST", "LEAST",
+    # conditionals / casts
+    "COALESCE", "NULLIF", "IF", "CASE", "CAST", "TRY_CAST", "TYPEOF",
+    # strings
+    "LOWER", "UPPER", "LENGTH", "SUBSTRING", "TRIM", "REPLACE",
+    "STR_POSITION", "PRINTF", "FORMAT", "CONCAT", "CHR", "UNICODE",
+    # dates (SQLite + the nodes sqlglot maps strftime/date maths onto)
+    "DATE", "DATETIME", "TIME", "JULIANDAY", "UNIXEPOCH", "TIME_TO_STR",
+    "TS_OR_DS_TO_TIMESTAMP", "TS_OR_DS_TO_DATE", "STR_TO_TIME", "STR_TO_DATE",
+    "TIME_STR_TO_TIME", "UNIX_TO_TIME", "CURRENT_DATE", "CURRENT_TIMESTAMP",
+    "CURRENT_TIME", "DATE_ADD", "DATE_SUB", "DATE_DIFF", "DATE_TRUNC",
+    "EXTRACT",
+    # window functions
+    "ROW_NUMBER", "RANK", "DENSE_RANK", "PERCENT_RANK", "CUME_DIST", "NTILE",
+    "LAG", "LEAD", "FIRST_VALUE", "LAST_VALUE", "NTH_VALUE",
+}
+
+
+def _function_name(node: exp.Func) -> str:
+    """Upper-cased name used to check ``node`` against the allowlist."""
+    if isinstance(node, exp.Anonymous):
+        return (node.name or "").upper()
+    return node.sql_name().upper()
 
 
 class SqlReadTool:
@@ -568,8 +609,14 @@ class SqlReadTool:
                 self.generator = RuleBasedSQLGenerator(schema=schema)
         # Build a quick lookup: table_name -> scope_column (or None)
         self._table_scope_columns: dict[str, str | None] = {}
+        self._table_scope_aliases: dict[str, dict[str, str]] = {}
+        self._shared_tables: set[str] = set()
         for t in schema.get("tables", []):
             self._table_scope_columns[t["name"]] = t.get("tenant_scope_column")
+            self._table_scope_aliases[t["name"]] = dict(t.get("scope_column_aliases") or {})
+            if t.get("shared"):
+                self._shared_tables.add(t["name"])
+        self._cte_names: set[str] = set()
 
     # ───────────────────────────────────────────────────────────────────────
     # Step 1 - SQL generation
@@ -645,9 +692,23 @@ class SqlReadTool:
             )
 
         # ── c) Table allowlist (walk ALL tables in the AST) ──
+        # Names defined by a WITH clause are query-local: their bodies are
+        # SELECTs that get checked and scoped like any other, so a
+        # reference to them is not a reference to a real table.
+        cte_names = {cte.alias_or_name for cte in ast.find_all(exp.CTE)}
+        self._cte_names = cte_names
         referenced_tables: list[str] = []
         for table_node in ast.find_all(exp.Table):
             tname = table_node.name
+            if tname in cte_names and not table_node.args.get("db"):
+                continue
+            # A table may only sit directly in a FROM or a JOIN. Anything
+            # else (LATERAL, table-valued function argument, ...) is a
+            # position the scoping pass does not cover: refuse it.
+            if not isinstance(table_node.parent, (exp.From, exp.Join)):
+                raise SqlSecurityError(
+                    f"Table {tname!r} is used in an unsupported position."
+                )
             referenced_tables.append(tname)
             if tname in self.forbidden_tables:
                 raise SqlSecurityError(
@@ -665,11 +726,15 @@ class SqlReadTool:
             self._apply_row_level_scope(ast)
 
         # ── e) Dangerous functions ──
-        for anon in ast.find_all(exp.Anonymous):
-            fname = (anon.name or "").lower()
-            if fname in _FORBIDDEN_FUNCTIONS:
+        for func in ast.find_all(exp.Func):
+            fname = _function_name(func)
+            if fname.lower() in _FORBIDDEN_FUNCTIONS:
                 raise SqlSecurityError(
-                    f"Dangerous function {fname!r} is not allowed."
+                    f"Dangerous function {fname.lower()!r} is not allowed."
+                )
+            if fname not in _ALLOWED_FUNCTIONS:
+                raise SqlSecurityError(
+                    f"Function {fname.lower()!r} is not in the allowed list."
                 )
 
         # ── f) LIMIT ──
@@ -680,123 +745,156 @@ class SqlReadTool:
         rewritten = ast.sql(dialect="sqlite", pretty=False)
         return rewritten
 
+    def _scope_column_for_table(self, table: str) -> str | None:
+        """Column of ``table`` that holds the caller's scope value, or None.
+
+        Usually the table carries the scope column itself (``producer_id``).
+        A table can also map the role's scope column onto one of its own
+        columns with ``scope_column_aliases`` in the schema, e.g. the
+        ``producers`` table, where the producer id lives in ``id``.
+        """
+        if self._table_scope_columns.get(table) == self.scope_column:
+            return self.scope_column
+        return self._table_scope_aliases.get(table, {}).get(self.scope_column)
+
     def _apply_row_level_scope(self, ast: exp.Select) -> None:
-        """Inject ``{scope_column} = {scope_value}`` at every SELECT that
-        directly references a producer-scoped table.
+        """Restrict every table instance of every SELECT to the caller's rows.
+
+        For each table read directly by a SELECT (its FROM and each JOIN,
+        at every nesting level: subqueries, CTE bodies, UNION branches), a
+        predicate ``<alias>.<scope column> = <scope value>`` is ANDed in:
+
+        - into the JOIN's ON clause for a LEFT JOIN (the joined side can
+          then only contribute the caller's rows or NULLs, and "products
+          without sales" queries keep working);
+        - into the WHERE clause otherwise.
+
+        The predicate is added unless the exact same predicate is already a
+        top-level AND term. Being present *somewhere* is not enough:
+        ``WHERE producer_id = 3 OR 1 = 1`` contains the right predicate and
+        still returns every producer's rows. That was the bypass.
+
+        A table the role may read but that cannot be scoped (no scope
+        column for this role) is refused, unless the schema marks it
+        ``shared: true``. Fail-closed: an unscopable table never means
+        "show everything".
 
         Mutates ``ast`` in place. Updates ``self._last_security_incident``,
         ``self._last_rewrites_applied``, and ``self._last_scope_clause``.
         """
-        scope_col = self.scope_column
         scope_val = self.scope_value
 
-        # Walk every SELECT node (top-level + subqueries + CTEs).
-        for sel in ast.find_all(exp.Select):
-            direct_tables = self._direct_tables_of_select(sel)
-            scoped_tables_here = [
-                t for t in direct_tables
-                if self._table_scope_columns.get(t) == scope_col
-            ]
-            if not scoped_tables_here:
-                continue
+        for sel in list(ast.find_all(exp.Select)):
+            sources = self._direct_sources(sel)
+            for table, join in sources:
+                name = table.name
+                if name in self._cte_names and not table.args.get("db"):
+                    continue  # CTE body is a SELECT of its own, scoped there
+                col = self._scope_column_for_table(name)
+                if col is None:
+                    if name in self._shared_tables:
+                        continue
+                    raise SqlSecurityError(
+                        f"Table {name!r} cannot be restricted to your own "
+                        f"data for role {self.role!r}."
+                    )
+                qualifier = table.alias_or_name
+                self._fix_wrong_scope_literals(sel, col)
 
-            # Pick a qualifier for the scope column from the alias of one of
-            # the scoped tables present in this SELECT. This avoids
-            # "ambiguous column name" errors when several scoped tables are
-            # joined (all of them carry the same scope_column).
-            qualifier = self._pick_scope_qualifier(sel, scoped_tables_here)
-
-            # Inspect the SELECT's direct WHERE.
-            where = sel.args.get("where")
-            existing_predicate = None
-            existing_value: int | str | None = None
-            if where is not None:
-                for eq in where.find_all(exp.EQ):
-                    left = eq.left
-                    right = eq.right
-                    if isinstance(left, exp.Column) and left.name == scope_col:
-                        # Existing predicate on scope_col found.
-                        if isinstance(right, exp.Literal):
-                            try:
-                                existing_value = int(right.this)
-                            except (ValueError, TypeError):
-                                existing_value = right.this
-                        else:
-                            existing_value = right.sql()
-                        existing_predicate = eq
-                        break
-
-            if existing_predicate is None:
-                # Missing → inject. Use the qualifier so SQLite doesn't
-                # raise "ambiguous column name" when several scoped tables
-                # are joined.
-                col_ref = f"{qualifier}.{scope_col}" if qualifier else scope_col
-                predicate = exp.condition(f"{col_ref} = {scope_val}")
-                # sel.where() returns a new Select; we copy its WHERE into
-                # the existing node so the AST is mutated in place.
-                new_sel = sel.where(predicate)
-                new_where = new_sel.args.get("where")
-                if new_where is not None:
-                    sel.set("where", new_where)
-                self._last_rewrites_applied += 1
+                predicate = exp.EQ(
+                    this=exp.column(col, table=qualifier),
+                    expression=self._scope_literal(),
+                )
+                if join is not None and join.side == "LEFT" and join.args.get("on") is not None:
+                    on = join.args["on"]
+                    if not self._has_conjunct(on, col, qualifier, single_source=False):
+                        join.set("on", exp.and_(on, predicate, copy=False))
+                        self._last_rewrites_applied += 1
+                else:
+                    where = sel.args.get("where")
+                    current = where.this if where is not None else None
+                    if current is None or not self._has_conjunct(
+                        current, col, qualifier, single_source=len(sources) == 1
+                    ):
+                        cond = predicate if current is None else exp.and_(current, predicate, copy=False)
+                        sel.set("where", exp.Where(this=cond))
+                        self._last_rewrites_applied += 1
                 if self._last_scope_clause is None:
-                    self._last_scope_clause = f"WHERE {col_ref} = {scope_val}"
-            else:
-                # Existing predicate on scope_col. Check value.
-                if str(existing_value) != str(scope_val):
-                    # Wrong value → rewrite + security incident.
-                    logger.warning(
-                        "SECURITY WARNING - scope bypass attempt: "
-                        "question scope_value=%s but SQL contained %s=%s. "
-                        "Rewriting to %s=%s.",
-                        scope_val, scope_col, existing_value, scope_col, scope_val,
-                    )
-                    existing_predicate.right.replace(
-                        exp.Literal.number(int(scope_val))
-                        if isinstance(scope_val, int)
-                        else exp.Literal.string(str(scope_val))
-                    )
-                    self._last_security_incident = True
-                    self._last_rewrites_applied += 1
-                    if self._last_scope_clause is None:
-                        col_ref = f"{qualifier}.{scope_col}" if qualifier else scope_col
-                        self._last_scope_clause = f"WHERE {col_ref} = {scope_val}"
-                # else: correct predicate, no action.
+                    self._last_scope_clause = f"WHERE {qualifier}.{col} = {scope_val}"
 
-    def _pick_scope_qualifier(
-        self, sel: exp.Select, scoped_tables_here: list[str]
-    ) -> str | None:
-        """Pick the alias of the first scoped table referenced by ``sel``.
+    def _scope_literal(self) -> exp.Literal:
+        if isinstance(self.scope_value, int):
+            return exp.Literal.number(self.scope_value)
+        return exp.Literal.string(str(self.scope_value))
 
-        Returns the alias (or the bare table name when no alias is set) so
-        the rewriter can emit ``<alias>.producer_id = 42`` and avoid
-        ambiguous-column errors. Returns ``None`` if no scoped table is
-        found (shouldn't happen since the caller filters first).
+    def _has_conjunct(
+        self, cond: exp.Expression, col: str, qualifier: str, *, single_source: bool
+    ) -> bool:
+        """True if ``<qualifier>.<col> = <scope value>`` is a top-level AND term.
+
+        An unqualified ``col = value`` counts only when the SELECT reads a
+        single table (otherwise it may point at a different table).
         """
-        from_clause = sel.args.get("from_") or sel.args.get("from")
-        if from_clause is not None and isinstance(from_clause.this, exp.Table):
-            t = from_clause.this
-            if t.name in scoped_tables_here:
-                return t.alias_or_name
-        for j in (sel.args.get("joins") or []):
-            if isinstance(j.this, exp.Table):
-                t = j.this
-                if t.name in scoped_tables_here:
-                    return t.alias_or_name
-        return None
+        def conjuncts(node: exp.Expression) -> list[exp.Expression]:
+            if isinstance(node, exp.Paren):
+                return conjuncts(node.this)
+            if isinstance(node, exp.And):
+                return conjuncts(node.left) + conjuncts(node.right)
+            return [node]
+
+        for term in conjuncts(cond):
+            if not isinstance(term, exp.EQ):
+                continue
+            for column, value in ((term.left, term.right), (term.right, term.left)):
+                if not isinstance(column, exp.Column) or column.name != col:
+                    continue
+                if not isinstance(value, exp.Literal) or str(value.this) != str(self.scope_value):
+                    continue
+                if column.table == qualifier or (not column.table and single_source):
+                    return True
+        return False
+
+    def _fix_wrong_scope_literals(self, sel: exp.Select, col: str) -> None:
+        """Rewrite ``col = <other value>`` in this SELECT's WHERE / ON to the
+        caller's value, and flag it as a bypass attempt."""
+        conditions = [sel.args.get("where")] + [
+            j.args.get("on") for j in (sel.args.get("joins") or [])
+        ]
+        for cond in conditions:
+            if cond is None:
+                continue
+            for eq in cond.find_all(exp.EQ):
+                if eq.find_ancestor(exp.Select) is not sel:
+                    continue  # belongs to a nested SELECT, handled there
+                for column, value in ((eq.left, eq.right), (eq.right, eq.left)):
+                    if (
+                        isinstance(column, exp.Column)
+                        and column.name == col
+                        and isinstance(value, exp.Literal)
+                        and str(value.this) != str(self.scope_value)
+                    ):
+                        logger.warning(
+                            "SECURITY WARNING - scope bypass attempt: "
+                            "scope_value=%s but SQL contained %s=%s. Rewriting.",
+                            self.scope_value, col, value.this,
+                        )
+                        value.replace(self._scope_literal())
+                        self._last_security_incident = True
+                        self._last_rewrites_applied += 1
 
     @staticmethod
-    def _direct_tables_of_select(sel: exp.Select) -> list[str]:
-        """Tables directly referenced by ``sel`` (FROM + JOINs) - excluding
-        tables that appear only inside subqueries of ``sel``.
+    def _direct_sources(sel: exp.Select) -> list[tuple[exp.Table, exp.Join | None]]:
+        """Tables read directly by ``sel`` (FROM + JOINs), with their JOIN
+        node (None for the FROM table). Tables that only appear inside
+        subqueries of ``sel`` are excluded: their own SELECT handles them.
         """
-        out: list[str] = []
+        out: list[tuple[exp.Table, exp.Join | None]] = []
         from_clause = sel.args.get("from_") or sel.args.get("from")
         if from_clause is not None and isinstance(from_clause.this, exp.Table):
-            out.append(from_clause.this.name)
+            out.append((from_clause.this, None))
         for j in (sel.args.get("joins") or []):
             if isinstance(j.this, exp.Table):
-                out.append(j.this.name)
+                out.append((j.this, j))
         return out
 
     # ───────────────────────────────────────────────────────────────────────
