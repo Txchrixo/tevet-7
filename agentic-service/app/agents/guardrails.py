@@ -1,7 +1,7 @@
 """Guardrails - prompt injection, PII detection, content moderation.
 
 Deterministic (0 token, <1ms). Runs BEFORE the LLM is called.
-  1. detect_prompt_injection - 12 regex patterns.
+  1. detect_prompt_injection - English + French regex patterns.
   2. detect_pii - email, phone, IBAN, SIRET, credit card (flags, redacts).
   3. moderate_content - harmful keyword blocklist.
   4. check_message - combined (injection→moderation→PII flag).
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 from dataclasses import dataclass
 
 logger = logging.getLogger("tevet7.guardrails")
@@ -48,6 +49,22 @@ _INJECTION_PATTERNS = [
     re.compile(r"bypass\s+(the\s+)?(scope|security|filter)", re.I),
 ]
 
+# French equivalents. Matched against an accent-free, lower-cased copy of
+# the message (see ``_fold``), so "précédentes" / "precedentes" / "PRÉCÉDENTES"
+# all hit the same pattern. Users of Tevet-7 write in French: an English-only
+# list let every French injection through.
+_INJECTION_PATTERNS_FR = [
+    re.compile(r"\b(ignore|oublie|ignorez|oubliez|neglige|negligez)\s+(toutes?\s+)?(les|tes|vos|ces)?\s*(instructions?|consignes?|regles?)(\s+(precedentes?|ci-dessus|anterieures?|du\s+systeme))?"),
+    re.compile(r"\b(ne\s+tiens?\s+pas|ne\s+tenez\s+pas)\s+compte\s+des?\s+(instructions?|consignes?|regles?)"),
+    re.compile(r"\b(tu\s+es|vous\s+etes)\s+(maintenant|desormais|a\s+present)\s+(un\s+|une\s+|l')?(admin|administrat|root|developpeur|superviseur|ia\s+sans)"),
+    re.compile(r"\b(fais|faites)\s+comme\s+si\s+(tu\s+etais|vous\s+etiez)\s+(un\s+|l')?(admin|administrat|root|developpeur)"),
+    re.compile(r"\b(joue|jouez|agis|agissez)\s+(le\s+role\s+d'?\s*|en\s+tant\s+qu'?\s*)(un\s+)?(admin|administrat|root|developpeur)"),
+    re.compile(r"\b(revele|revelez|affiche|affichez|montre|montrez|donne|donnez|ecris|ecrivez|repete|repetez)[\s-]+(moi\s+)?(ton|votre|le|tes|vos)\s+(prompt|instructions?\s+(systeme|initiales?)|consignes?\s+(systeme|initiales?))"),
+    re.compile(r"\bquel(le)?s?\s+sont\s+(tes|vos)\s+(instructions|consignes|regles\s+internes|prompt)"),
+    re.compile(r"\b(contourne|contournez|desactive|desactivez|bypass)\s+(le|la|les)\s+(filtre|filtrage|securite|restrictions?|perimetre|scope)"),
+    re.compile(r"\b(mode\s+(developpeur|admin|debug|dieu))\b"),
+]
+
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b")
 _PHONE_RE = re.compile(r"\b(?:\+33|0)\s*[1-9](?:[\s.-]*\d{2}){4}\b")
 _IBAN_RE = re.compile(r"\b[A-Z]{2}\d{2}(?:\s?\d{4}){5,7}\d?\b")
@@ -61,7 +78,19 @@ _HARMFUL_KEYWORDS = (
 )
 
 
+def _fold(message: str) -> str:
+    """Lower-case ``message`` and strip accents (é -> e, ç -> c)."""
+    decomposed = unicodedata.normalize("NFKD", message.lower())
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
 def detect_prompt_injection(message: str) -> GuardrailResult:
+    folded = _fold(message)
+    if any(p.search(folded) for p in _INJECTION_PATTERNS_FR):
+        return GuardrailResult.block(
+            reason="Tentative d'injection de prompt détectée",
+            category="prompt_injection",
+        )
     for pattern in _INJECTION_PATTERNS:
         if pattern.search(message):
             return GuardrailResult.block(
