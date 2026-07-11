@@ -62,9 +62,13 @@ def test_guards_reject_demo_seed_in_production() -> None:
     assert any("ENABLE_DEMO_SEED" in e for e in errors)
 
 
-def test_guards_report_every_error_at_once() -> None:
+def test_guards_report_every_error_at_once(monkeypatch) -> None:
     """The operator gets the full list in one boot attempt, not one by one."""
-    errors = Settings(env="production").validate_production_settings()
+    # Defaults only: a developer's local .env (real JWT_SECRET) or exported
+    # variables must not change what this test checks.
+    for var in ("JWT_SECRET", "CORS_ORIGINS", "ENABLE_DEMO_SEED"):
+        monkeypatch.delenv(var, raising=False)
+    errors = Settings(_env_file=None, env="production").validate_production_settings()
     assert len(errors) >= 3
 
 
