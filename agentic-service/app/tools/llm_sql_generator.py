@@ -68,6 +68,10 @@ class LLMSQLGenerator:
         self._model = model
         self._temperature = temperature
         self._max_tokens = max_tokens
+        # Usage reported by the provider, summed over this instance's calls
+        # (one instance per request). Read by the orchestrator.
+        self.tokens_in = 0
+        self.tokens_out = 0
         self._api_key = api_key or os.environ.get("OPENAI_API_KEY", "")
         self._base_url = base_url or ""
         self._fallback = RuleBasedSQLGenerator(schema=schema)
@@ -199,6 +203,11 @@ If you must refuse, cannot generate, or it's a greeting, return exactly
                     {"role": "user", "content": question},
                 ],
             )
+
+            usage = getattr(response, "usage", None)
+            if usage is not None:
+                self.tokens_in += int(getattr(usage, "prompt_tokens", 0) or 0)
+                self.tokens_out += int(getattr(usage, "completion_tokens", 0) or 0)
 
             raw = response.choices[0].message.content or ""
             raw = raw.strip()

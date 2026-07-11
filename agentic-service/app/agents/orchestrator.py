@@ -901,6 +901,17 @@ class AgentOrchestrator:
         # enforced at request time.
         self.forecast_tool: ForecastTool | None = forecast_tool
 
+    # Token accounting. This orchestrator is rule-based: the only LLM call
+    # it can make is the SQL generator's (``LLMSQLGenerator``), which
+    # records the usage the provider reports. Without an LLM the honest
+    # count is 0 - the counts used to be invented constants (850/412...),
+    # which made the inspector's cost figures fiction.
+    def _tokens_in(self) -> int:
+        return int(getattr(self.sql_tool.generator, "tokens_in", 0) or 0)
+
+    def _tokens_out(self) -> int:
+        return int(getattr(self.sql_tool.generator, "tokens_out", 0) or 0)
+
     async def run(self, user_message: str) -> AgentResponse:
         """Execute the (rule-based) agent loop and return a structured response.
 
@@ -1069,8 +1080,8 @@ class AgentOrchestrator:
                 sql=None,
                 scope_clause=None,
                 chart=None,
-                tokens_in=480,
-                tokens_out=120,
+                tokens_in=self._tokens_in(),
+                tokens_out=self._tokens_out(),
                 latency_ms=int((time.monotonic() - started_at) * 1000),
                 tool_calls=[],
                 steps=[s.__dict__ for s in steps],
@@ -1160,8 +1171,8 @@ class AgentOrchestrator:
                     "Pouvez-vous la reformuler en utilisant les mots-clés attendus "
                     "(ventes, stock, juin, …) ?"
                 ),
-                tokens_in=400,
-                tokens_out=80,
+                tokens_in=self._tokens_in(),
+                tokens_out=self._tokens_out(),
                 latency_ms=int((time.monotonic() - started_at) * 1000),
                 tool_calls=[],
                 steps=[s.__dict__ for s in steps],
@@ -1245,8 +1256,8 @@ class AgentOrchestrator:
                 sql=None,
                 scope_clause=None,
                 chart=None,
-                tokens_in=response_tokens_in if False else 200,
-                tokens_out=response_tokens_out if False else 80,
+                tokens_in=self._tokens_in(),
+                tokens_out=self._tokens_out(),
                 latency_ms=latency_ms,
                 tool_calls=[],
                 steps=steps,
@@ -1303,8 +1314,8 @@ class AgentOrchestrator:
                 sql=None,
                 scope_clause=None,
                 chart=None,
-                tokens_in=480,
-                tokens_out=120,
+                tokens_in=self._tokens_in(),
+                tokens_out=self._tokens_out(),
                 latency_ms=int((time.monotonic() - started_at) * 1000),
                 tool_calls=[],
                 steps=[s.__dict__ for s in steps],
@@ -1332,8 +1343,8 @@ class AgentOrchestrator:
                     "Votre question a été bloquée par la couche de sécurité. "
                     "L'agent ne peut pas exécuter cette requête."
                 ),
-                tokens_in=450,
-                tokens_out=90,
+                tokens_in=self._tokens_in(),
+                tokens_out=self._tokens_out(),
                 latency_ms=int((time.monotonic() - started_at) * 1000),
                 tool_calls=[],
                 steps=[s.__dict__ for s in steps],
@@ -1389,8 +1400,8 @@ class AgentOrchestrator:
                 ),
                 sql=safe_sql,
                 scope_clause=scope_clause,
-                tokens_in=500,
-                tokens_out=100,
+                tokens_in=self._tokens_in(),
+                tokens_out=self._tokens_out(),
                 latency_ms=int((time.monotonic() - started_at) * 1000),
                 tool_calls=["sql_read_tool"],
                 steps=[s.__dict__ for s in steps],
@@ -1447,8 +1458,8 @@ class AgentOrchestrator:
             SecurityCheck("LIMIT 1000", "ok", "Présente"),
         ]
 
-        tokens_in = 850
-        tokens_out = 412 if chart else 280
+        tokens_in = self._tokens_in()
+        tokens_out = self._tokens_out()
 
         return AgentResponse(
             answer=answer,
@@ -1534,8 +1545,8 @@ class AgentOrchestrator:
                     "Une erreur est survenue lors de la recherche documentaire. "
                     "Réessayez dans un instant."
                 ),
-                tokens_in=300,
-                tokens_out=80,
+                tokens_in=self._tokens_in(),
+                tokens_out=self._tokens_out(),
                 latency_ms=int((time.monotonic() - started_at) * 1000),
                 tool_calls=["rag_search"],
                 steps=[s.__dict__ for s in steps],
@@ -1638,8 +1649,8 @@ class AgentOrchestrator:
             ),
         ]
 
-        tokens_in = 600
-        tokens_out = 320 if cited else 80
+        tokens_in = self._tokens_in()
+        tokens_out = self._tokens_out()
 
         return AgentResponse(
             answer=answer,
@@ -1786,8 +1797,8 @@ class AgentOrchestrator:
                 sql=None,
                 scope_clause=None,
                 chart=None,
-                tokens_in=400,
-                tokens_out=120,
+                tokens_in=self._tokens_in(),
+                tokens_out=self._tokens_out(),
                 latency_ms=int((time.monotonic() - started_at) * 1000),
                 tool_calls=["forecast_tool"],
                 steps=[s.__dict__ for s in steps],
@@ -1911,14 +1922,14 @@ class AgentOrchestrator:
             for p in result.predictions
         ]
 
-        tokens_out = 380 if chart else 280
+        tokens_out = self._tokens_out()
 
         return AgentResponse(
             answer=answer,
             sql=None,                     # ML path → no SQL on the response
             scope_clause=None,            # scoping is internal to the forecast tool
             chart=chart,
-            tokens_in=600,
+            tokens_in=self._tokens_in(),
             tokens_out=tokens_out,
             latency_ms=int((time.monotonic() - started_at) * 1000),
             tool_calls=["forecast_tool"],
@@ -1982,8 +1993,8 @@ class AgentOrchestrator:
             sql=None,
             scope_clause=None,
             chart=None,
-            tokens_in=480,
-            tokens_out=120,
+            tokens_in=self._tokens_in(),
+            tokens_out=self._tokens_out(),
             latency_ms=int((time.monotonic() - started_at) * 1000),
             tool_calls=[],
             steps=[s.__dict__ for s in steps],
@@ -2062,8 +2073,8 @@ class AgentOrchestrator:
                 sql=None,
                 scope_clause=None,
                 chart=None,
-                tokens_in=350,
-                tokens_out=120,
+                tokens_in=self._tokens_in(),
+                tokens_out=self._tokens_out(),
                 latency_ms=int((time.monotonic() - started_at) * 1000),
                 tool_calls=["ops_copilot"],
                 steps=[s.__dict__ for s in steps],
@@ -2158,8 +2169,8 @@ class AgentOrchestrator:
             sql=None,                       # ops_analysis → no SQL on the response
             scope_clause=None,              # admin-only intent (no producer scoping)
             chart=None,                     # ops_analysis → no chart
-            tokens_in=600,
-            tokens_out=320,
+            tokens_in=self._tokens_in(),
+            tokens_out=self._tokens_out(),
             latency_ms=int((time.monotonic() - started_at) * 1000),
             tool_calls=["ops_copilot"],
             steps=[s.__dict__ for s in steps],

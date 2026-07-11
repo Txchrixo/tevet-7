@@ -10,9 +10,9 @@ The endpoint accepts a JSON request with the user's message + identity
 answer, the SQL used, a chart spec, the audit trail (steps + security
 checks), token accounting, and the measured latency.
 
-In Phase 1 (rule-based, no LLM) we still return ``tokens_in`` / ``tokens_out``
-populated with simulated values so the inspector UI is consistent with the
-Phase 2 (LLM) baseline. The latency is real (measured).
+``tokens_in`` / ``tokens_out`` are the usage reported by the LLM provider;
+the rule-based path makes no LLM call and reports 0. The latency is real
+(measured).
 
 Security model
 ==============
@@ -28,7 +28,7 @@ Security model
 3. **Read-only.** The ``SqliteConnector`` re-parses the SQL and refuses any
    non-SELECT statement. SQLite has no read-only role concept, so this is
    our second layer of defense (sqlglot is the first).
-4. **Quota.** Not enforced in Phase 1 (no LLM, tokens are simulated).
+4. **Quota.** Not enforced on the rule-based path (no LLM call, 0 tokens).
 
 Response shape
 ==============
