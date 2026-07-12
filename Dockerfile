@@ -1,33 +1,31 @@
-# Dockerfile — Tevet-7 Frontend (Next.js 16)
+# Dockerfile - Tevet-7 Frontend (Next.js 16, standalone output)
 #
 # Build:
 #   docker build -t tevet7-frontend .
 #
 # Run:
 #   docker run -p 3000:3000 \
-#     --env AGENTIC_SERVICE_URL=http://tevet7-backend:8001 \
+#     --env BACKEND_URL=http://tevet7-backend:8001 \
+#     --env NEXTAUTH_SECRET=... --env NEXTAUTH_URL=http://localhost:3000 \
 #     tevet7-frontend
 #
-# Health check (after startup):
-#   curl http://localhost:3000/
+# The project is managed with bun (bun.lock, `bun` in the start script), so
+# the image uses bun too. The previous image ran `npm install` against a
+# bun.lock and started `bun` without installing it, so it never booted.
 
-FROM node:20-slim AS base
-
+FROM oven/bun:1 AS build
 WORKDIR /app
-
-# Copy the lockfiles first to leverage Docker's layer cache. The project
-# uses bun.lock for dev, but the Docker image uses npm (which ships with
-# node:20-slim and needs no extra install). npm install --frozen-lockfile
-# uses the lockfile to produce deterministic installs.
 COPY package.json bun.lock ./
-RUN npm install --frozen-lockfile
-
-# Copy the application source and build the Next.js standalone output.
+RUN bun install --frozen-lockfile
 COPY . .
-RUN npm run build
+# `build` also copies .next/static and public/ into .next/standalone.
+RUN bun run build
 
-# Expose the Next.js port. The default `next start` command binds to
-# 0.0.0.0 so the app is reachable from outside the container.
+FROM oven/bun:1-slim AS run
+WORKDIR /app
+ENV NODE_ENV=production \
+    HOSTNAME=0.0.0.0 \
+    PORT=3000
+COPY --from=build /app/.next/standalone ./
 EXPOSE 3000
-
-CMD ["npm", "start"]
+CMD ["bun", "server.js"]

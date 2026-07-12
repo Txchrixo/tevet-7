@@ -27,11 +27,12 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy the rest of the application code.
 COPY . .
 
-# Expose the FastAPI port. The default uvicorn command binds to 0.0.0.0 so
-# the service is reachable from outside the container.
+# Expose the FastAPI port. Hosting platforms (Railway, Render, ...) inject
+# the port to listen on as $PORT; locally it defaults to 8001.
 EXPOSE 8001
 
-# Run the ASGI app with uvicorn. In production we omit --reload (the source
-# is baked into the image) and use a single worker — scale horizontally by
-# running more containers behind a load balancer.
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001"]
+# Run the ASGI app with uvicorn, single worker (the rate limiter and caches
+# are per-process). Listens on IPv4 by default. Railway environments created
+# before 16 Oct 2025 resolve private service names to IPv6 only: set
+# HOST=:: there.
+CMD ["sh", "-c", "exec uvicorn app.main:app --host ${HOST:-0.0.0.0} --port ${PORT:-8001}"]
