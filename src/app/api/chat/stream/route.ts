@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 
 import { getBackendAccessToken } from "@/lib/server/backend-auth";
+import { BACKEND_BASE } from "@/lib/server/backend";
 
 /**
  * Tevet-7 chat SSE streaming proxy.
@@ -10,7 +11,7 @@ import { getBackendAccessToken } from "@/lib/server/backend-auth";
  * and updates the message progressively (Phase A2).
  */
 
-const BACKEND_TARGET = "http://localhost:8001/api/chat/stream";
+const BACKEND_TARGET = `${BACKEND_BASE}/api/chat/stream`;
 
 export async function POST(req: NextRequest) {
   const headers = new Headers();

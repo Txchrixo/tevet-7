@@ -6,8 +6,11 @@
  * backend origin is configured in exactly one place (`BACKEND_URL`).
  */
 
-export const BACKEND_BASE =
-  process.env.BACKEND_URL?.replace(/\/$/, "") ?? "http://localhost:8001";
+export const BACKEND_BASE = (
+  process.env.BACKEND_URL ??
+  process.env.AGENTIC_SERVICE_URL ??
+  "http://localhost:8001"
+).replace(/\/$/, "");
 
 /** POST JSON to the backend. Returns the parsed body + status. */
 export async function backendJson<T>(

@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { getBackendAccessToken } from "@/lib/server/backend-auth";
+import { BACKEND_BASE } from "@/lib/server/backend";
 
 /**
  * Tevet-7 admin proxy.
  *
  * Forwards every `/api/admin/*` request from the Next.js frontend to the
- * FastAPI admin service at `http://localhost:8001/api/admin/*`. The backend
+ * FastAPI admin service at `${BACKEND_URL}/api/admin/*`. The backend
  * handles authentication (JWT in Authorization header) + tenant scoping.
  *
  * We forward:
@@ -17,10 +18,10 @@ import { getBackendAccessToken } from "@/lib/server/backend-auth";
  *   - the JSON body for POST requests
  *
  * The browser frontend always uses relative paths (`/api/admin/...`), and
- * this route handler performs the cross-origin hop to localhost:8001.
+ * this route handler performs the cross-origin hop to the backend at BACKEND_URL.
  */
 
-const BACKEND_BASE = "http://localhost:8001";
+// Backend origin comes from BACKEND_URL (see @/lib/server/backend).
 
 function buildTargetUrl(req: NextRequest, segments: string[] | undefined): string {
   const path = segments && segments.length > 0 ? segments.join("/") : "";

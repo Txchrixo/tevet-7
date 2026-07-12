@@ -1,18 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { getBackendAccessToken } from "@/lib/server/backend-auth";
+import { BACKEND_BASE } from "@/lib/server/backend";
 
 /**
  * Tevet-7 example-questions proxy (Phase 6d).
  *
  * Forwards `GET /api/tenants/{id}/example-questions` from the Next.js
  * frontend to the FastAPI tenants service at
- * `http://localhost:8001/api/tenants/{id}/example-questions`. Forwards
+ * `${BACKEND_URL}/api/tenants/{id}/example-questions`. Forwards
  * the Authorization header so the backend can verify the caller's
  * membership on the tenant.
  *
  * The browser frontend always uses relative paths; this route handler
- * performs the cross-origin hop to localhost:8001.
+ * performs the cross-origin hop to the backend at BACKEND_URL.
  *
  * NOTE: this dedicated route takes precedence over the catch-all proxy
  * at `src/app/api/tenants/[[...path]]/route.ts` (Next.js prefers more
@@ -21,7 +22,7 @@ import { getBackendAccessToken } from "@/lib/server/backend-auth";
  * flowing through the catch-all.
  */
 
-const BACKEND_BASE = "http://localhost:8001";
+// Backend origin comes from BACKEND_URL (see @/lib/server/backend).
 
 export async function GET(
   req: NextRequest,

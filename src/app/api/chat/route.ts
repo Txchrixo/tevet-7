@@ -1,21 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { getBackendAccessToken } from "@/lib/server/backend-auth";
+import { BACKEND_BASE } from "@/lib/server/backend";
 
 /**
  * Tevet-7 chat proxy.
  *
  * Forwards `POST /api/chat` from the Next.js frontend to the FastAPI chat
- * endpoint at `http://localhost:8001/api/chat`. The backend reads the
+ * endpoint at `${BACKEND_URL}/api/chat`. The backend reads the
  * caller identity from the JWT (Authorization: Bearer) and returns the
  * full agent envelope (answer, sql, scope_clause, chart, steps,
  * security_checks, tokens, latency, refused, …).
  *
  * The browser frontend always uses the relative path `/api/chat`; this
- * route handler performs the cross-origin hop to localhost:8001.
+ * route handler performs the cross-origin hop to the backend at BACKEND_URL.
  */
 
-const BACKEND_TARGET = "http://localhost:8001/api/chat";
+const BACKEND_TARGET = `${BACKEND_BASE}/api/chat`;
 
 export async function POST(req: NextRequest) {
   const headers = new Headers();

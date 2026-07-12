@@ -1,13 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { getBackendAccessToken } from "@/lib/server/backend-auth";
+import { BACKEND_BASE } from "@/lib/server/backend";
 
 /**
  * Tevet-7 onboarding proxy.
  *
  * Forwards every `/api/tenants/{id}/onboarding/*` request from the Next.js
  * frontend to the FastAPI onboarding service at
- * `http://localhost:8001/api/tenants/{id}/onboarding/{step}`.
+ * `${BACKEND_URL}/api/tenants/{id}/onboarding/{step}`.
  *
  * This catch-all takes precedence over the broader `/api/tenants/[[...path]]`
  * catch-all (Next.js picks the more specific route). It exists as a separate
@@ -25,10 +26,10 @@ import { getBackendAccessToken } from "@/lib/server/backend-auth";
  *      the upload.
  *
  * The browser frontend always uses relative paths (`/api/tenants/...`); this
- * route handler performs the cross-origin hop to localhost:8001.
+ * route handler performs the cross-origin hop to the backend at BACKEND_URL.
  */
 
-const BACKEND_BASE = "http://localhost:8001";
+// Backend origin comes from BACKEND_URL (see @/lib/server/backend).
 
 function buildTargetUrl(
   req: NextRequest,

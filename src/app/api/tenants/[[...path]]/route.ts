@@ -1,20 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { getBackendAccessToken } from "@/lib/server/backend-auth";
+import { BACKEND_BASE } from "@/lib/server/backend";
 
 /**
  * Tevet-7 tenants proxy.
  *
  * Forwards every `/api/tenants/*` request from the Next.js frontend to the
- * FastAPI tenants service at `http://localhost:8001/api/tenants/*`. Used by
+ * FastAPI tenants service at `${BACKEND_URL}/api/tenants/*`. Used by
  * the frontend to list the user's tenants (`GET /api/tenants/mine`) and to
  * switch the active tenant (`POST /api/tenants/{id}/activate`).
  *
  * The browser frontend always uses relative paths (`/api/tenants/...`); this
- * route handler performs the cross-origin hop to localhost:8001.
+ * route handler performs the cross-origin hop to the backend at BACKEND_URL.
  */
 
-const BACKEND_BASE = "http://localhost:8001";
+// Backend origin comes from BACKEND_URL (see @/lib/server/backend).
 
 function buildTargetUrl(req: NextRequest, segments: string[] | undefined): string {
   const path = segments && segments.length > 0 ? segments.join("/") : "";

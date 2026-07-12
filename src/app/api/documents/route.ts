@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { getBackendAccessToken } from "@/lib/server/backend-auth";
+import { BACKEND_BASE } from "@/lib/server/backend";
 
-const BACKEND_BASE = "http://localhost:8001";
+// Backend origin comes from BACKEND_URL (see @/lib/server/backend).
 
 export async function GET(req: NextRequest) {
   const headers: Record<string, string> = {};
