@@ -1,157 +1,103 @@
 # Deployment Guide — Tevet-7
 
-This guide walks through deploying the full Tevet-7 stack (FastAPI backend + Next.js frontend + PostgreSQL + Langfuse) on Railway. The same Dockerfiles work on any container host (Fly.io, Render, AWS App Runner, GCP Cloud Run), but Railway is the recommended path because it handles Postgres, custom domains, and secrets in a single workflow.
+This guide deploys the Tevet-7 **demo** (FastAPI backend + Next.js frontend) on Railway. The same Dockerfiles run on any container host (Fly.io, Render, Cloud Run).
 
-> **TL;DR** — Push the repo, create 3 Railway services (backend, frontend, postgres), set the env vars from the table below, attach a custom domain, done.
+> **What this deploys today.** The backend runs on the SQLite database it creates and seeds at boot (the Drive Producteur demo tenant, accounts `marie` / `pierre` / `admin`, password `tevet7demo`). Data is re-seeded on every restart: it is a demo, not a production data store.
+>
+> **Not supported yet: PostgreSQL as the application database.** Startup creates SQLite-only FTS5 tables and the SQL templates use the SQLite dialect, so pointing `DATABASE_URL` at Postgres makes the backend fail at boot. Tenants can still connect *their own* Postgres through onboarding (read-only connector); that is a different thing.
 
 ---
 
-## 1. Architecture recap
+## 1. Architecture
 
 ```
-                    ┌──────────────────────────────┐
-                    │       Railway Project         │
-                    │                              │
-   HTTPS  ─────────►│  tevet7-frontend  (Next.js)  │
-                    │       │  /api/* proxies       │
-                    │       ▼                      │
-                    │  tevet7-backend  (FastAPI)   │
-                    │       │                      │
-                    │       ├──► Postgres (managed)│
-                    │       └──► Langfuse Cloud    │
-                    └──────────────────────────────┘
+                 ┌───────────────────────────────────────────┐
+                 │              Railway project               │
+   HTTPS ───────►│  tevet7-frontend (Next.js, public domain)  │
+                 │        │  /api/* proxies (server-side)     │
+                 │        ▼  private network                  │
+                 │  tevet7-backend (FastAPI + SQLite, private)│
+                 └───────────────────────────────────────────┘
 ```
 
-The Next.js frontend proxies every `/api/*` request to the FastAPI backend — the browser only ever talks to one origin. This means CORS is trivially scoped to a single domain (the frontend's) and JWTs never leak to third-party origins.
+The browser only talks to the frontend. Every `/api/*` route is a server-side proxy that adds the session's backend JWT and forwards to `BACKEND_URL`. The backend therefore needs **no public domain**: keep it on Railway's private network.
 
 ---
 
 ## 2. Prerequisites
 
-- A GitHub account with push access to `Txchrixo/tevet-7`.
-- A [Railway](https://railway.app) account (the Hobby plan covers the dev/staging footprint).
-- An OpenAI API key with `gpt-4o-mini` access.
-- A [Langfuse Cloud](https://cloud.langfuse.com) account (free tier is enough).
-- (Optional) A custom domain pointing at Railway's nameservers.
+- Push access to the GitHub repo.
+- A [Railway](https://railway.com) account.
+- An LLM key for at least one provider (`GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `OPENAI_API_KEY` for OpenRouter, or `GEMINI_API_KEY`). Without one, the agent runs on its rule-based path.
 
 ---
 
-## 3. Provisioning the Railway project
+## 3. Create the two services
 
-### 3.1 Create the project + Postgres
+Both services come from the same repo. Railway's config file does **not** follow a service's Root Directory, so each service points at its own `railway.json` by absolute path.
 
-1. Go to **railway.app → New Project → Deploy from GitHub repo**.
-2. Pick `Txchrixo/tevet-7`.
-3. Add a **PostgreSQL** database via **+ New → Database → PostgreSQL**. Railway provisions a managed Postgres 16 instance and exposes `DATABASE_URL` (and friends) as service variables.
-4. (Optional but recommended) Run this once in the Postgres shell to enable `pgvector`:
+### 3.1 Backend — `tevet7-backend`
 
-   ```sql
-   CREATE EXTENSION IF NOT EXISTS vector;
-   ```
+1. **New Project → Deploy from GitHub repo → tevet-7**, then rename the service `tevet7-backend`.
+2. **Settings → Source → Root Directory:** `/agentic-service`
+3. **Settings → Config-as-code → Railway config file:** `/agentic-service/railway.json`
+   (Dockerfile build, health check on `/ready`, restart on failure.)
+4. Set the [backend variables](#41-backend-tevet7-backend). Do **not** generate a public domain.
+5. Deploy. The logs should end with `Application startup complete`.
 
-### 3.2 Deploy the backend
+The image listens on `$PORT` (set it to `8001`, see 4.1). Projects whose environment was created before 16 Oct 2025 resolve private names to IPv6 only: set `HOST=::` on the backend there.
 
-1. **+ New → GitHub Repo → tevet-7**.
-2. Set the **Root Directory** to `agentic-service` (Railway auto-detects the Dockerfile).
-3. Set the env vars from the [backend table](#5-environment-variables) below.
-4. Railway builds and deploys. Confirm the health check passes:
+### 3.2 Frontend — `tevet7-frontend`
 
-   ```bash
-   curl https://<backend-domain>.railway.app/health
-   # {"status":"ok","service":"tevet-7","version":"0.1.0"}
-   ```
-
-### 3.3 Deploy the frontend
-
-1. **+ New → GitHub Repo → tevet-7** (same repo, different root).
-2. Set the **Root Directory** to `.` (project root — where the Next.js `Dockerfile` lives).
-3. Set the env vars from the [frontend table](#5-environment-variables) below.
-4. Railway builds and deploys. Visit the generated domain — you should land on the auth screen.
-
-### 3.4 Wire the services together
-
-In the backend service's variables, set:
-
-```
-CORS_ORIGINS=https://<frontend-domain>.railway.app
-```
-
-In the frontend service's variables, set:
-
-```
-AGENTIC_SERVICE_URL=https://<backend-domain>.railway.app
-NEXT_PUBLIC_AGENTIC_SERVICE_URL=https://<backend-domain>.railway.app
-```
+1. **+ New → GitHub Repo → tevet-7**, rename it `tevet7-frontend`.
+2. Leave the Root Directory empty (repo root). The default config file `railway.json` at the root applies.
+3. Set the [frontend variables](#42-frontend-tevet7-frontend).
+4. **Settings → Networking → Generate Domain.** This is the only public URL.
+5. Deploy, open the domain, sign in as `marie@tevet7.dev` / `tevet7demo`.
 
 ---
 
-## 4. Migrating from SQLite to PostgreSQL
+## 4. Environment variables
 
-The dev environment runs on an in-process SQLite database (`dev.db`) that is created and seeded on startup (`app/db_seed.py`). Production uses Postgres — the only change required is the `DATABASE_URL` environment variable.
+### 4.1 Backend (`tevet7-backend`)
 
-### 4.1 Update the connection string
-
-In Railway's backend service, set:
-
-```
-DATABASE_URL=postgresql+asyncpg://<user>:<password>@<host>:5432/<db>
-```
-
-The `app/config.py` `_coerce_sqlite_default` validator accepts `postgresql+asyncpg://` URLs as-is — no code change needed.
-
-### 4.2 Seed the production database
-
-The FastAPI lifespan calls `init_db()` on startup, which:
-
-1. Creates the 8 business tables + `users` / `tenants` / `tenant_memberships` / `tenant_configs` / `traces` / `documents` / `approval_requests` / `producer_onboardings` tables.
-2. Seeds the Drive Producteur demo data (products, producers, orders, order items, stock movements).
-3. Creates the 3 demo users (marie / pierre / admin) + their memberships.
-4. Trains the ML stock-shortage model if `stock_shortage_model.pkl` is missing.
-
-On first deploy, the backend logs should show:
-
-```
-Tevet-7 starting — version=0.1.0 env=production llm_model=gpt-4o-mini
-SQLite database ready at postgresql+asyncpg://...
-ML model: stock_shortage_model.pkl ready (forecast_tool active)
-Tracer active: LangfuseTracer
-```
-
-### 4.3 (Optional) Run alembic migrations
-
-Currently the schema is created idempotently on startup (drop + recreate for SQLite, `CREATE TABLE IF NOT EXISTS` for Postgres). For production with persistent data, wrap the schema in Alembic migrations so future column additions don't drop existing rows. This is left as an exercise for the operator — the current codebase works fine on a fresh Postgres instance.
-
----
-
-## 5. Environment variables
-
-### Backend (`tevet7-backend`)
-
-| Variable | Required | Example | Notes |
+| Variable | Required | Value | Notes |
 |---|---|---|---|
-| `DATABASE_URL` | ✅ | `postgresql+asyncpg://user:pwd@host:5432/tevet7` | Async SQLAlchemy URL. SQLite for dev, Postgres for prod. |
-| `JWT_SECRET` | ✅ | `openssl rand -base64 32` | HS256 signing secret. Rotate quarterly. |
-| `JWT_ALGORITHM` | — | `HS256` | Default `HS256`. |
-| `OPENAI_API_KEY` | ✅ | `sk-...` | Used by the orchestrator + forecast tool. |
-| `LLM_MODEL` | — | `gpt-4o-mini` | Default `gpt-4o-mini`. |
-| `EMBEDDING_MODEL` | — | `text-embedding-3-small` | Used for RAG embeddings. |
-| `LANGFUSE_PUBLIC_KEY` | — | `pk-lf-...` | Set both keys to enable LangfuseTracer. |
-| `LANGFUSE_SECRET_KEY` | — | `sk-lf-...` | Set both keys to enable LangfuseTracer. |
-| `LANGFUSE_HOST` | — | `https://cloud.langfuse.com` | Default is Langfuse Cloud. |
-| `CORS_ORIGINS` | ✅ | `https://app.tevet7.dev` | Comma-separated; `*` only for dev. |
-| `ENV` | — | `production` | `development` \| `staging` \| `production`. |
-| `LOG_LEVEL` | — | `INFO` | `DEBUG` \| `INFO` \| `WARNING` \| `ERROR`. |
-| `TOKEN_QUOTA_PER_TENANT_PER_DAY` | — | `200000` | Hard cap on tokens per tenant per UTC day. |
-| `DEMO_RESET_ENABLED` | — | `true` | Resets the `dp` demo tenant every 24h. |
+| `PORT` | ✅ | `8001` | Fixed port, so the frontend can reach the backend at a known address on the private network. |
+| `ENV` | ✅ | `staging` | A public demo. `staging` still refuses to boot with a weak `JWT_SECRET` or with `ALLOW_LEGACY_BODY_IDENTITY`, but allows the demo accounts. `production` also forbids demo seeding, so it is for a real data store only. |
+| `JWT_SECRET` | ✅ | `openssl rand -base64 32` | At least 32 characters. |
+| `ENABLE_DEMO_SEED` | ✅ | `true` | Seeds the demo tenant at boot. |
+| `CORS_ORIGINS` | — | `https://<frontend-domain>` | The browser never calls the backend directly, so CORS only matters if you expose it. |
+| `GROQ_API_KEY` / `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY` | — | provider key | At least one to enable the LLM path. |
+| `SQL_TIMEOUT_SECONDS` | — | `10` | Max run time of one agent query. |
+| `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | — | `pk-lf-...` / `sk-lf-...` | Both set → Langfuse tracing. |
+| `HOST` | — | `::` | Only for pre-Oct-2025 Railway environments (see 3.1). |
+| `LOG_LEVEL` | — | `INFO` | |
 
-### Frontend (`tevet7-frontend`)
+Never set `ALLOW_LEGACY_BODY_IDENTITY` on a deployed service: it exists for the local eval only, and the backend refuses to start with it outside `development`.
 
-| Variable | Required | Example | Notes |
+### 4.2 Frontend (`tevet7-frontend`)
+
+| Variable | Required | Value | Notes |
 |---|---|---|---|
-| `AGENTIC_SERVICE_URL` | ✅ | `https://tevet7-backend.up.railway.app` | Backend base URL (server-side). |
-| `NEXT_PUBLIC_AGENTIC_SERVICE_URL` | ✅ | `https://tevet7-backend.up.railway.app` | Backend base URL (browser-side, for any client-side calls). |
-| `NODE_ENV` | — | `production` | Always `production` in deploy. |
-| `PORT` | — | `3000` | Railway injects `$PORT` automatically. |
+| `BACKEND_URL` | ✅ | `http://${{tevet7-backend.RAILWAY_PRIVATE_DOMAIN}}:8001` | Private-network address of the backend (same port as its `PORT`). Read by every `/api/*` proxy (`src/lib/server/backend.ts`). |
+| `NEXTAUTH_SECRET` | ✅ | `openssl rand -base64 32` | Signs the session cookie that carries the backend JWT. |
+| `NEXTAUTH_URL` | ✅ | `https://<frontend-domain>` | Public URL of the frontend. |
+
+`AGENTIC_SERVICE_URL` is still read as a fallback for `BACKEND_URL`.
+
+---
+
+## 5. Moving to a persistent database (not done yet)
+
+Running on real customer data needs work that is **not** in the codebase:
+
+1. Make startup dialect-aware (no FTS5 on Postgres; use `tsvector` or pgvector for RAG).
+2. Generate SQL in the target dialect instead of SQLite's.
+3. Versioned migrations (Alembic) instead of create-on-boot.
+4. Move the per-process rate limiter and caches to Redis before running more than one replica.
+
+Until then, use `ENV=staging` with the seeded demo.
 
 ---
 
@@ -189,7 +135,7 @@ Restart the service. The startup log should now show `Tracer active: LangfuseTra
 
 ### 6.4 (Optional) Self-host Langfuse
 
-For tenants with data-residency requirements, self-host Langfuse via `agentic-service/docker-compose.yml` (Postgres + Langfuse). Set `LANGFUSE_HOST` to your self-hosted URL and point it at the same Postgres instance used by the backend.
+For tenants with data-residency requirements, self-host Langfuse via `agentic-service/docker-compose.yml` (Postgres + Langfuse). Set `LANGFUSE_HOST` to your self-hosted URL. Langfuse needs its own Postgres.
 
 ---
 
@@ -206,10 +152,10 @@ For tenants with data-residency requirements, self-host Langfuse via `agentic-se
 
 ### 7.2 Backend (no public access needed)
 
-The backend should NOT be exposed on a custom domain — only the frontend talks to it, via the `AGENTIC_SERVICE_URL` env var. If you want to lock it down further:
+The backend should NOT be exposed on a custom domain — only the frontend talks to it, via the `BACKEND_URL` env var. If you want to lock it down further:
 
 - In Railway's backend service → **Settings → Networking → Private Networking**. The backend becomes reachable only from within the Railway project (`tevet7-backend.railway.internal`).
-- Update `AGENTIC_SERVICE_URL` to `http://tevet7-backend.railway.internal:8001`.
+- Set `BACKEND_URL` to `http://tevet7-backend.railway.internal:<port>` (see section 4.2).
 
 ### 7.3 API documentation
 
@@ -239,15 +185,14 @@ Railway keeps every deploy as an immutable image. To roll back:
 2. Go to **Deployments**.
 3. Click **Promote to latest** on the previous good deploy.
 
-The rollback is instant (container swap) — no database migration is reversed. If a migration broke the schema, restore the Postgres snapshot from Railway's **Postgres → Backups** tab.
+The rollback is instant (container swap). The demo database is re-seeded at every boot, so there is no data to restore.
 
 ---
 
 ## 10. Cost optimization
 
-- **Backend**: the FastAPI service is I/O-bound (LLM + DB calls). A single 1-vCPU / 512MB container handles ~50 concurrent chats. Scale horizontally by raising the replica count.
+- **Backend**: the FastAPI service is I/O-bound (LLM + DB calls). Run a single replica: the rate limiter, caches and SQLite file are per-container (see section 5).
 - **Frontend**: Next.js is mostly static. A 256MB container is plenty.
-- **Postgres**: Railway's `$5/mo` developer tier covers the demo workload. Switch to a managed RDS/CloudSQL instance once you exceed 1GB of data.
 - **LLM**: `gpt-4o-mini` is ~$0.15/M input tokens. The 200K/day quota caps a tenant at ~$30/day worst case. Tune `TOKEN_QUOTA_PER_TENANT_PER_DAY` per-tier.
 - **Langfuse**: the cloud free tier covers 10K observations/month — enough for staging + low-traffic prod. Above that, self-host.
 
