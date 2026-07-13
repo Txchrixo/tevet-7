@@ -61,7 +61,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         for err in guard_errors:
             logger.critical("PRODUCTION GUARD: %s", err)
         raise RuntimeError(
-            "refusing to start in env=production: " + "; ".join(guard_errors)
+            f"refusing to start in env={settings.env}: " + "; ".join(guard_errors)
         )
     # Phase 1: create + seed the SQLite DB (idempotent - drop & recreate).
     try:

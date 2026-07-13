@@ -197,14 +197,19 @@ class Settings(BaseSettings):
 
     # ── Production guards ────────────────────────────────────────────────────
     def validate_production_settings(self) -> list[str]:
-        """Return the list of fatal misconfigurations for ``env=production``.
+        """Return the list of fatal misconfigurations for this environment.
 
         Called at startup: a non-empty list aborts the boot. Fail-fast is
-        the only safe behavior - a production deployment with the default
-        JWT secret or wide-open CORS is a compromised deployment, not a
-        degraded one. Returns ``[]`` outside production.
+        the only safe behavior - a deployment with the default JWT secret
+        or wide-open CORS is a compromised deployment, not a degraded one.
+
+        - ``development``: no checks.
+        - ``staging`` (e.g. a public demo): anything internet-facing must
+          still be safe - a real JWT secret, no body identity. Demo
+          accounts and permissive CORS are allowed.
+        - ``production``: all checks.
         """
-        if self.env != "production":
+        if self.env == "development":
             return []
         errors: list[str] = []
         if self.jwt_secret == "replace-me-with-openssl-rand-base64-32":
@@ -214,6 +219,13 @@ class Settings(BaseSettings):
             )
         elif len(self.jwt_secret) < 32:
             errors.append("JWT_SECRET is shorter than 32 characters.")
+        if self.allow_legacy_body_identity:
+            errors.append(
+                "ALLOW_LEGACY_BODY_IDENTITY is true - any caller could claim "
+                "the admin role from the request body."
+            )
+        if self.env != "production":
+            return errors
         if self.cors_origins.strip() == "*":
             errors.append(
                 "CORS_ORIGINS is '*' - set it to the frontend origin(s) "
@@ -223,11 +235,6 @@ class Settings(BaseSettings):
             errors.append(
                 "ENABLE_DEMO_SEED is true - demo accounts (public "
                 "credentials) must not be seeded in production."
-            )
-        if self.allow_legacy_body_identity:
-            errors.append(
-                "ALLOW_LEGACY_BODY_IDENTITY is true - any caller could claim "
-                "the admin role from the request body."
             )
         return errors
 

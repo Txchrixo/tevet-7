@@ -38,6 +38,20 @@ def test_guards_ignore_development() -> None:
     assert Settings(env="development").validate_production_settings() == []
 
 
+def test_staging_demo_requires_real_secret_but_allows_demo_seed() -> None:
+    """A public demo (staging) may seed demo accounts and use permissive
+    CORS, but never a guessable JWT secret or body identity."""
+    demo = dict(env="staging", jwt_secret="x" * 44, cors_origins="*", enable_demo_seed=True)
+    assert Settings(_env_file=None, **demo).validate_production_settings() == []
+    weak = {**demo, "jwt_secret": "replace-me-with-openssl-rand-base64-32"}
+    assert any("JWT_SECRET" in e for e in Settings(_env_file=None, **weak).validate_production_settings())
+    legacy = {**demo, "allow_legacy_body_identity": True}
+    assert any(
+        "ALLOW_LEGACY_BODY_IDENTITY" in e
+        for e in Settings(_env_file=None, **legacy).validate_production_settings()
+    )
+
+
 def test_guards_reject_default_jwt_secret() -> None:
     cfg = {**_PROD_SAFE, "jwt_secret": "replace-me-with-openssl-rand-base64-32"}
     errors = Settings(**cfg).validate_production_settings()
