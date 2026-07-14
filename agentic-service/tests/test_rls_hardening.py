@@ -13,8 +13,10 @@ Covered:
 4. LEFT JOIN semantics kept, other producers' rows still hidden.
 5. Fail-closed on tables that cannot be scoped.
 6. Function allowlist (``set_config``, ``randomblob``, unknown functions).
-7. Database-level guards: time limit and read-only mode.
+7. Database-level guards: time limit, read-only mode, value size cap.
 8. Legacy body identity: off by default, refused in production.
+9. CTEs: a WITH clause nested in a subquery cannot hide a real table.
+10. Endpoints that used to trust ``?admin=true`` or had no auth at all.
 """
 
 from __future__ import annotations
@@ -26,6 +28,8 @@ import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import StaticPool
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from starlette.requests import Request
 
 from app.auth.dependencies import require_legacy_identity_allowed
@@ -165,7 +169,8 @@ async def test_table_marked_shared_is_allowed(connector) -> None:
 @pytest.mark.parametrize(
     "call",
     ["set_config('app.tenant', '99', false)", "randomblob(1000000000)",
-     "load_extension('x')", "some_unknown_udf(id)"],
+     "load_extension('x')", "some_unknown_udf(id)",
+     "printf('%.*c', 200000000, 'x')"],
 )
 def test_functions_outside_allowlist_are_refused(connector, call: str) -> None:
     with pytest.raises(SqlSecurityError):
@@ -244,3 +249,111 @@ def test_production_refuses_legacy_body_identity() -> None:
         enable_demo_seed=False, allow_legacy_body_identity=True,
     )
     assert any("ALLOW_LEGACY_BODY_IDENTITY" in e for e in cfg.validate_production_settings())
+
+
+# ── 9. CTE names ─────────────────────────────────────────────────────────────
+# SQLite accepts a WITH clause inside a subquery. Looking CTE names up
+# without regard to scope made the OUTER real table look like the CTE, so
+# it skipped both the allowlist and the scoping: every producer's orders,
+# and even the forbidden users table, came back.
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT COUNT(*) FROM orders WHERE 1 IN "
+        "(WITH orders AS (SELECT 1 AS x) SELECT x FROM orders)",
+        "SELECT COUNT(*) FROM users WHERE 1 IN "
+        "(WITH users AS (SELECT 1 AS x) SELECT x FROM users)",
+        "WITH ORDERS AS (SELECT 1 AS x) SELECT * FROM ORDERS",
+        "WITH t AS (SELECT 1 AS x), t AS (SELECT 2 AS x) SELECT * FROM t",
+    ],
+)
+def test_cte_cannot_shadow_a_real_table(connector, sql: str) -> None:
+    with pytest.raises(SqlSecurityError):
+        _tool(connector).validate_and_rewrite(sql)
+
+
+def test_cte_name_is_not_visible_outside_its_query(connector) -> None:
+    # ``t`` exists only inside the subquery: the outer ``FROM t`` is a real
+    # (unknown) table and must be checked as one.
+    with pytest.raises(SqlSecurityError):
+        _tool(connector).validate_and_rewrite(
+            "SELECT * FROM t WHERE 1 IN (WITH t AS (SELECT 1 AS x) SELECT x FROM t)"
+        )
+
+
+@pytest.mark.asyncio
+async def test_nested_and_recursive_ctes_still_work(connector) -> None:
+    rows = await _rows(
+        connector,
+        "WITH a AS (SELECT * FROM orders), b AS (SELECT COUNT(*) AS c FROM a) "
+        "SELECT c FROM b",
+    )
+    assert rows == [[1]]
+    rows = await _rows(
+        connector,
+        "WITH RECURSIVE n AS (SELECT 1 AS x UNION ALL SELECT x + 1 FROM n WHERE x < 3) "
+        "SELECT COUNT(*) FROM n",
+    )
+    assert rows == [[3]]
+
+
+@pytest.mark.asyncio
+async def test_exists_subquery_is_allowed_and_scoped(connector) -> None:
+    # Products without any sale: the inner order_items must be scoped too,
+    # otherwise producer 99's sale of product 2 would hide "miel".
+    rows = await _rows(
+        connector,
+        "SELECT name FROM products p WHERE NOT EXISTS "
+        "(SELECT 1 FROM order_items oi WHERE oi.product_id = p.id) ORDER BY name",
+    )
+    assert rows == [["miel"]]
+
+
+@pytest.mark.asyncio
+async def test_oversized_string_is_refused_and_limit_restored(connector) -> None:
+    blowup = "'xxxxxxxxxx'"
+    for _ in range(8):  # 10 ** 9 bytes if nothing stops it
+        blowup = f"REPLACE({blowup}, 'x', 'xxxxxxxxxx')"
+    sql = _tool(connector).validate_and_rewrite(f"SELECT LENGTH({blowup}) FROM orders")
+    with pytest.raises(Exception, match="too big"):
+        await connector.execute_readonly_query(sql)
+    # The cap only applies to agent queries: the shared connection is back
+    # to SQLite's default limit for the app's own statements.
+    async with connector.engine.connect() as conn:
+        n = (await conn.execute(text("SELECT LENGTH(zeroblob(20000000))"))).scalar()
+    assert n == 20_000_000
+
+
+# ── 10. Endpoints ────────────────────────────────────────────────────────────
+
+
+def _api_client(monkeypatch, *, allow_legacy: bool) -> TestClient:
+    from app.api.chat import router as chat_router
+    from app.tenants.routes import router as tenants_router
+
+    settings = Settings(allow_legacy_body_identity=allow_legacy)
+    monkeypatch.setattr("app.config.get_settings", lambda: settings)
+    api = FastAPI()
+    api.include_router(chat_router, prefix="/api")
+    api.include_router(tenants_router, prefix="/api")
+    api.dependency_overrides[get_settings] = lambda: settings
+    return TestClient(api)
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/api/tenants/dp/onboarding/status?admin=true",
+     "/api/tenants/dp/example-questions?admin=true"],
+)
+def test_admin_query_param_refused_by_default(monkeypatch, path: str) -> None:
+    client = _api_client(monkeypatch, allow_legacy=False)
+    assert client.get(path).status_code == 401
+
+
+@pytest.mark.parametrize("path", ["/api/traces", "/api/traces/some-id"])
+def test_traces_require_authentication(monkeypatch, path: str) -> None:
+    client = _api_client(monkeypatch, allow_legacy=True)
+    assert client.get(path).status_code == 401
+    assert client.get(path, headers={"Authorization": "Bearer not-a-jwt"}).status_code == 401

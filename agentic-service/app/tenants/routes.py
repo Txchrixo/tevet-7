@@ -33,9 +33,8 @@ Onboarding (Phase 6b - multi-step wizard):
 
 All endpoints require auth (``Authorization: Bearer <jwt>``) and the user
 must be a member of the tenant (403 otherwise). The status endpoint
-additionally accepts an ``admin=true`` query param for the demo path
-(curl-verified by the worklog) so the eval / demo can probe the demo
-tenant's onboarding state without a JWT.
+also accepts an ``admin=true`` query param for local evals, refused unless
+``ALLOW_LEGACY_BODY_IDENTITY=true`` (never accepted in staging/production).
 """
 
 from __future__ import annotations
@@ -46,7 +45,11 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from pydantic import BaseModel, Field
 
-from app.auth.dependencies import get_current_user, try_get_tenant_context
+from app.auth.dependencies import (
+    get_current_user,
+    require_legacy_identity_allowed,
+    try_get_tenant_context,
+)
 from app.feature_flags import require_flag
 from app.tenants.example_questions import GENERIC_QUESTIONS, generate_example_questions
 from app.tenants.onboarding import (
@@ -530,10 +533,10 @@ async def onboarding_status_endpoint(
     admin: bool = Query(
         False,
         description=(
-            "Demo / eval bypass - when true, skip membership verification "
-            "so the curl-based worklog verification can probe the demo "
-            "tenant without a JWT. Real callers (the frontend) MUST send "
-            "a Bearer JWT instead."
+            "Local eval bypass - when true, skip membership verification. "
+            "Refused (401) unless ALLOW_LEGACY_BODY_IDENTITY=true, which "
+            "the backend never accepts in staging or production. Real "
+            "callers (the frontend) send a Bearer JWT."
         ),
     ),
 ) -> dict[str, Any]:
@@ -552,9 +555,8 @@ async def onboarding_status_endpoint(
        member of the tenant).
     2. **Demo path** - the caller sends ``?admin=true`` (no JWT). The
        tenant's existence is verified (404 if unknown) but membership is
-       NOT verified - used by the curl-based worklog verification +
-       the eval. Lets the demo page show the demo tenant's onboarding
-       state without forcing a login.
+       NOT verified. Local evals only: refused (401) unless
+       ``ALLOW_LEGACY_BODY_IDENTITY=true``.
 
     If neither a JWT nor ``?admin=true`` is provided, returns 401.
     """
@@ -563,7 +565,10 @@ async def onboarding_status_endpoint(
         # JWT path - verify membership.
         await _verify_membership(tenant_id, jwt_ctx.user_id)
     elif admin:
-        # Demo path - verify the tenant exists (don't 404 on a typo).
+        # Demo path: refused unless ALLOW_LEGACY_BODY_IDENTITY is on (local
+        # eval only), like every other caller-asserted identity.
+        require_legacy_identity_allowed(request)
+        # Verify the tenant exists (don't 404 on a typo).
         tenant = await get_tenant(tenant_id)
         if tenant is None:
             raise HTTPException(
@@ -574,8 +579,7 @@ async def onboarding_status_endpoint(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=(
-                "Send Authorization: Bearer <jwt> OR ?admin=true for the "
-                "demo path."
+                "Authorization: Bearer <jwt> required."
             ),
             headers={"WWW-Authenticate": "Bearer"},
         )
@@ -593,7 +597,8 @@ async def onboarding_status_endpoint(
 # when the tenant is not onboarded yet (no schema_config / empty tables).
 #
 # Auth model mirrors the onboarding status endpoint above: JWT (with
-# membership verification) OR ?admin=true for the demo / eval path.
+# membership verification) OR ?admin=true for local evals (gated by
+# ALLOW_LEGACY_BODY_IDENTITY).
 
 
 @router.get("/tenants/{tenant_id}/example-questions")
@@ -603,10 +608,10 @@ async def example_questions_endpoint(
     admin: bool = Query(
         False,
         description=(
-            "Demo / eval bypass - when true, skip membership verification "
-            "so the curl-based worklog verification can probe the demo "
-            "tenant without a JWT. Real callers (the frontend) MUST send "
-            "a Bearer JWT instead."
+            "Local eval bypass - when true, skip membership verification. "
+            "Refused (401) unless ALLOW_LEGACY_BODY_IDENTITY=true, which "
+            "the backend never accepts in staging or production. Real "
+            "callers (the frontend) send a Bearer JWT."
         ),
     ),
 ) -> dict[str, Any]:
@@ -627,7 +632,8 @@ async def example_questions_endpoint(
        member of the tenant).
     2. **Demo path** - the caller sends ``?admin=true`` (no JWT). The
        tenant's existence is verified (404 if unknown) but membership is
-       NOT verified - used by the curl-based worklog verification.
+       NOT verified. Local evals only: refused (401) unless
+       ``ALLOW_LEGACY_BODY_IDENTITY=true``.
 
     If neither a JWT nor ``?admin=true`` is provided, returns 401.
     """
@@ -636,7 +642,10 @@ async def example_questions_endpoint(
         # JWT path - verify membership.
         await _verify_membership(tenant_id, jwt_ctx.user_id)
     elif admin:
-        # Demo path - verify the tenant exists (don't 404 on a typo).
+        # Demo path: refused unless ALLOW_LEGACY_BODY_IDENTITY is on (local
+        # eval only), like every other caller-asserted identity.
+        require_legacy_identity_allowed(request)
+        # Verify the tenant exists (don't 404 on a typo).
         tenant = await get_tenant(tenant_id)
         if tenant is None:
             raise HTTPException(
@@ -647,8 +656,7 @@ async def example_questions_endpoint(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=(
-                "Send Authorization: Bearer <jwt> OR ?admin=true for the "
-                "demo path."
+                "Authorization: Bearer <jwt> required."
             ),
             headers={"WWW-Authenticate": "Bearer"},
         )

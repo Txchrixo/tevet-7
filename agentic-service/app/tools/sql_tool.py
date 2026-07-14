@@ -23,18 +23,23 @@ The rewriting pipeline (see ``validate_and_rewrite``) enforces:
    rewriter injects the correct one and logs a ``SECURITY WARNING`` - the
    attempt is treated as a security event for audit purposes.
 4. **Result limit.** ``LIMIT {default_limit}`` is appended if not present.
-5. **No dangerous functions.** ``pg_sleep``, ``lo_import``, ``pg_read_file``,
-   ``COPY``, ``LOAD_EXTENSION``, ``WRITEFILE`` are rejected.
+5. **Function allowlist.** Only the functions in ``_ALLOWED_FUNCTIONS``
+   (aggregates, maths, dates, simple strings, window functions) may be
+   called; ``set_config``, ``load_extension``, ``randomblob``, ``printf``,
+   unknown UDFs and the rest are rejected.
+6. **CTE names** may not reuse a table name, and a reference counts as a
+   CTE only where its WITH clause is in scope.
 
-Because the rewrite is deterministic and based on AST manipulation (not
-regex), it cannot be defeated by SQL comments, string tricks, or unusual
-formatting.
+The connector then runs the query read-only with a time limit (and, on
+SQLite, a cap on the size of any string the query builds): see
+``app/connectors/query_guard.py``.
 
-On top of this, the connector opens a **read-only Postgres role** per
-tenant, so even a hypothetical bypass of the rewriter cannot lead to writes.
-
-The combination "LLM generates + sqlglot rewrites + read-only role" is the
-three-layer defense in depth we pitch to enterprise customers.
+Limits, stated plainly: this is a rewriter, not a database-enforced policy.
+It has been tested against the bypasses listed in
+``tests/test_rls_hardening.py``, and a bypass found during review (a CTE
+nested in a subquery) is now one of them. There is no per-tenant database
+role: a Postgres connection is only put in a ``READ ONLY`` transaction.
+Real Postgres row-level security policies would be the stronger guarantee.
 """
 
 from __future__ import annotations
@@ -509,9 +514,10 @@ _ALLOWED_FUNCTIONS = {
     "LOG", "GREATEST", "LEAST",
     # conditionals / casts
     "COALESCE", "NULLIF", "IF", "CASE", "CAST", "TRY_CAST", "TYPEOF",
+    "EXISTS",
     # strings
     "LOWER", "UPPER", "LENGTH", "SUBSTRING", "TRIM", "REPLACE",
-    "STR_POSITION", "PRINTF", "FORMAT", "CONCAT", "CHR", "UNICODE",
+    "STR_POSITION", "CONCAT", "CHR", "UNICODE",
     # dates (SQLite + the nodes sqlglot maps strftime/date maths onto)
     "DATE", "DATETIME", "TIME", "JULIANDAY", "UNIXEPOCH", "TIME_TO_STR",
     "TS_OR_DS_TO_TIMESTAMP", "TS_OR_DS_TO_DATE", "STR_TO_TIME", "STR_TO_DATE",
@@ -522,6 +528,29 @@ _ALLOWED_FUNCTIONS = {
     "ROW_NUMBER", "RANK", "DENSE_RANK", "PERCENT_RANK", "CUME_DIST", "NTILE",
     "LAG", "LEAD", "FIRST_VALUE", "LAST_VALUE", "NTH_VALUE",
 }
+
+
+def _is_cte_reference(table: exp.Table) -> bool:
+    """True if ``table`` names a CTE that is in scope where it is used.
+
+    A WITH clause is visible to the query it is attached to and to the
+    queries nested inside it, never to the queries around it. So the
+    reference is a CTE only if a WITH on the reference itself or on one of
+    its ancestors defines that name. A schema-qualified name
+    (``main.orders``) is always a real table.
+    """
+    if table.args.get("db") or table.args.get("catalog"):
+        return False
+    name = (table.name or "").lower()
+    node: exp.Expression | None = table
+    while node is not None:
+        with_ = node.args.get("with") if isinstance(node, exp.Query) else None
+        if with_ is not None and any(
+            (cte.alias_or_name or "").lower() == name for cte in with_.expressions
+        ):
+            return True
+        node = node.parent
+    return False
 
 
 def _function_name(node: exp.Func) -> str:
@@ -616,7 +645,6 @@ class SqlReadTool:
             self._table_scope_aliases[t["name"]] = dict(t.get("scope_column_aliases") or {})
             if t.get("shared"):
                 self._shared_tables.add(t["name"])
-        self._cte_names: set[str] = set()
 
     # ───────────────────────────────────────────────────────────────────────
     # Step 1 - SQL generation
@@ -665,8 +693,8 @@ class SqlReadTool:
                 (the LLM tried to bypass), set ``self._last_security_incident=True``
                 and log a ``SECURITY WARNING``.
            For admin role: skip scoping.
-        e) Reject dangerous function calls (``pg_sleep``, ``lo_import``,
-           ``pg_read_file``, ``COPY``, ``LOAD_EXTENSION``, ``WRITEFILE``).
+        e) Reject any function outside ``_ALLOWED_FUNCTIONS`` (and the
+           known dangerous ones explicitly).
         f) If no ``LIMIT`` is present, append ``LIMIT {default_limit}``.
 
         Returns the rewritten SQL as a string.
@@ -695,12 +723,37 @@ class SqlReadTool:
         # Names defined by a WITH clause are query-local: their bodies are
         # SELECTs that get checked and scoped like any other, so a
         # reference to them is not a reference to a real table.
-        cte_names = {cte.alias_or_name for cte in ast.find_all(exp.CTE)}
-        self._cte_names = cte_names
+        #
+        # A CTE name may not reuse the name of a real table, in any case:
+        # SQLite lets a WITH clause sit inside a subquery, and a lookup by
+        # name alone would then treat the OUTER real table as the CTE and
+        # skip both the allowlist and the row-level scope. Which name a
+        # reference points at is resolved by scope (``_is_cte_reference``),
+        # and shadowing is refused outright.
+        real_tables = {
+            n.lower()
+            for n in (
+                set(self._table_scope_columns)
+                | set(self.allowed_tables)
+                | set(self.forbidden_tables)
+            )
+        }
+        seen_ctes: set[str] = set()
+        for cte in ast.find_all(exp.CTE):
+            cname = (cte.alias_or_name or "").lower()
+            if cname in real_tables or cname.startswith("sqlite_"):
+                raise SqlSecurityError(
+                    f"CTE name {cte.alias_or_name!r} reuses a table name."
+                )
+            if cname in seen_ctes:
+                raise SqlSecurityError(
+                    f"CTE name {cte.alias_or_name!r} is defined twice."
+                )
+            seen_ctes.add(cname)
         referenced_tables: list[str] = []
         for table_node in ast.find_all(exp.Table):
             tname = table_node.name
-            if tname in cte_names and not table_node.args.get("db"):
+            if _is_cte_reference(table_node):
                 continue
             # A table may only sit directly in a FROM or a JOIN. Anything
             # else (LATERAL, table-valued function argument, ...) is a
@@ -788,7 +841,7 @@ class SqlReadTool:
             sources = self._direct_sources(sel)
             for table, join in sources:
                 name = table.name
-                if name in self._cte_names and not table.args.get("db"):
+                if _is_cte_reference(table):
                     continue  # CTE body is a SELECT of its own, scoped there
                 col = self._scope_column_for_table(name)
                 if col is None:

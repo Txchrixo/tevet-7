@@ -43,7 +43,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -51,6 +51,7 @@ from app.agents.orchestrator import AgentOrchestrator
 from app.auth.dependencies import (
     TenantContext,
     require_legacy_identity_allowed,
+    require_platform_owner,
     try_get_tenant_context,
 )
 from app.connectors.factory import TenantNotOnboardedError, get_connector_for_tenant
@@ -471,7 +472,11 @@ async def chat_health() -> dict[str, Any]:
 # Langfuse-mode and local-mode expose the same HTTP surface.
 
 
-@router.get("/traces")
+# Traces hold every tenant's questions, SQL and answers: platform owners
+# only (a verified JWT with is_platform_owner), never anonymous callers.
+
+
+@router.get("/traces", dependencies=[Depends(require_platform_owner)])
 async def list_traces(limit: int = 50) -> dict[str, Any]:
     """List the most recent traces (newest first).
 
@@ -489,7 +494,7 @@ async def list_traces(limit: int = 50) -> dict[str, Any]:
     return {"count": len(items), "traces": items}
 
 
-@router.get("/traces/{trace_id}")
+@router.get("/traces/{trace_id}", dependencies=[Depends(require_platform_owner)])
 async def get_trace(trace_id: str) -> dict[str, Any]:
     """Return the full detail of one trace.
 

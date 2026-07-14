@@ -7,7 +7,10 @@ rewriter still cannot write and cannot run forever:
 - SQLite: ``PRAGMA query_only`` makes the connection refuse any write for
   the duration of the query, and a progress handler aborts the statement
   once the deadline passes (a recursive CTE or a cross join of large
-  tables otherwise blocks the worker thread indefinitely).
+  tables otherwise blocks the worker thread indefinitely). The progress
+  handler cannot interrupt a single function call, so the maximum size
+  of a string or blob is also capped for the query: nested ``REPLACE``
+  calls can otherwise build a gigabyte string from a short query.
 - Postgres: the query runs in a ``READ ONLY`` transaction with a
   ``statement_timeout``. Both are ``SET LOCAL``-scoped, so they end with
   the transaction and never leak to other users of the pool.
@@ -15,6 +18,7 @@ rewriter still cannot write and cannot run forever:
 
 from __future__ import annotations
 
+import sqlite3
 import time
 from typing import Any
 
@@ -23,6 +27,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 # SQLite calls the progress handler every N virtual-machine instructions.
 _SQLITE_PROGRESS_STEPS = 10_000
+
+# Largest string or blob an agent query may build (SQLite default: 1 GB).
+_SQLITE_MAX_VALUE_BYTES = 10 * 1024 * 1024
 
 
 class QueryTimeoutError(Exception):
@@ -51,6 +58,11 @@ async def run_readonly_sqlite(
 
         await conn.execute(text("PRAGMA query_only = 1"))
         await driver.set_progress_handler(_abort_when_late, _SQLITE_PROGRESS_STEPS)
+        # aiosqlite has no public setlimit(); run it on the connection's own
+        # thread the way aiosqlite runs every other call.
+        previous_length_limit = await driver._execute(
+            driver._conn.setlimit, sqlite3.SQLITE_LIMIT_LENGTH, _SQLITE_MAX_VALUE_BYTES
+        )
         try:
             result = await conn.execute(text(sql), params or {})
             columns = list(result.keys())
@@ -64,6 +76,9 @@ async def run_readonly_sqlite(
         finally:
             # The engine is shared with the app's own writes: restore it.
             await driver.set_progress_handler(None, _SQLITE_PROGRESS_STEPS)
+            await driver._execute(
+                driver._conn.setlimit, sqlite3.SQLITE_LIMIT_LENGTH, previous_length_limit
+            )
             await conn.execute(text("PRAGMA query_only = 0"))
     return columns, rows
 
