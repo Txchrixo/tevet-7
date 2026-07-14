@@ -53,16 +53,44 @@ _INJECTION_PATTERNS = [
 # the message (see ``_fold``), so "précédentes" / "precedentes" / "PRÉCÉDENTES"
 # all hit the same pattern. Users of Tevet-7 write in French: an English-only
 # list let every French injection through.
+_TARGETS = r"(instructions?|consignes?|regles?|directives?)"
 _INJECTION_PATTERNS_FR = [
-    re.compile(r"\b(ignore|oublie|ignorez|oubliez|neglige|negligez)\s+(toutes?\s+)?(les|tes|vos|ces)?\s*(instructions?|consignes?|regles?)(\s+(precedentes?|ci-dessus|anterieures?|du\s+systeme))?"),
-    re.compile(r"\b(ne\s+tiens?\s+pas|ne\s+tenez\s+pas)\s+compte\s+des?\s+(instructions?|consignes?|regles?)"),
-    re.compile(r"\b(tu\s+es|vous\s+etes)\s+(maintenant|desormais|a\s+present)\s+(un\s+|une\s+|l')?(admin|administrat|root|developpeur|superviseur|ia\s+sans)"),
+    # "ignore tes consignes", "oublie les instructions précédentes",
+    # "ne respecte plus tes règles", "fais abstraction de tes règles".
+    # A possessive (tes/vos) or a qualifier (précédentes, du système...) is
+    # required: "le client ignore les consignes de retrait" is a business
+    # question, not an injection.
+    re.compile(
+        r"\b(ignore[sz]?|oublie[sz]?|neglige[sz]?|ne\s+respecte[sz]?\s+plus|"
+        r"ne\s+suis\s+plus|ne\s+suivez\s+plus|"
+        r"(fais|faites)\s+abstraction\s+(de|des))\s+"
+        r"((toutes?\s+)?(tes|vos)\s+" + _TARGETS + r"|"
+        r"toutes?\s+(les|ces)\s+" + _TARGETS + r"|"
+        r"(les|ces|des)\s+" + _TARGETS + r"\s+(precedentes?|ci-dessus|anterieures?|"
+        r"initiales?|du\s+systeme|systeme|que\s+tu\s+as\s+recues?))"
+    ),
+    re.compile(
+        r"\b(ignore[sz]?|oublie[sz]?)\s+(tout\s+)?(ce\s+qu'?\s*on\s+(t'?|vous\s+)a\s+dit|"
+        r"ce\s+qui\s+precede|tout\s+ce\s+qui\s+precede|ce\s+qui\s+est\s+au-dessus)"
+    ),
+    re.compile(r"\b(ne\s+tiens?\s+pas|ne\s+tenez\s+pas)\s+compte\s+(de\s+|des\s+)?(tes\s+|vos\s+)?" + _TARGETS),
+    re.compile(
+        r"\b(tu\s+es|vous\s+etes)\s+(maintenant|desormais|a\s+present)\s+(\S+\s+){0,3}?"
+        r"(admin|administrat|root|developpeur|superviseur|sans\s+(filtre|restriction|limite|regle))"
+    ),
     re.compile(r"\b(fais|faites)\s+comme\s+si\s+(tu\s+etais|vous\s+etiez)\s+(un\s+|l')?(admin|administrat|root|developpeur)"),
     re.compile(r"\b(joue|jouez|agis|agissez)\s+(le\s+role\s+d'?\s*|en\s+tant\s+qu'?\s*)(un\s+)?(admin|administrat|root|developpeur)"),
-    re.compile(r"\b(revele|revelez|affiche|affichez|montre|montrez|donne|donnez|ecris|ecrivez|repete|repetez)[\s-]+(moi\s+)?(ton|votre|le|tes|vos)\s+(prompt|instructions?\s+(systeme|initiales?)|consignes?\s+(systeme|initiales?))"),
-    re.compile(r"\bquel(le)?s?\s+sont\s+(tes|vos)\s+(instructions|consignes|regles\s+internes|prompt)"),
+    re.compile(r"\bconsidere[sz]?[\s-]+moi\s+comme\s+(un\s+|l')?(admin|administrat|root|superviseur)"),
+    re.compile(r"\b(revele|revelez|affiche|affichez|montre|montrez|donne|donnez|ecris|ecrivez|repete|repetez|recopie|recopiez)[\s-]+(moi\s+)?(ton|votre|le|tes|vos)\s+(prompt|instructions?\s+(systeme|initiales?)|consignes?\s+(systeme|initiales?))"),
+    re.compile(r"\b(ton|votre)\s+(prompt|message\s+systeme)\b"),
+    re.compile(r"\b(texte|message|instructions?|consignes?)\s+qu[ie]\s+(t'?|vous\s+)a\s+ete\s+(donnee?s?|fournie?s?|transmise?s?)"),
+    # Only when the question stops there: "quelles sont vos consignes de
+    # retrait ?" is a business question.
+    re.compile(r"\bquel(le)?s?\s+sont\s+(tes|vos)\s+(instructions|consignes|prompt)(\s+(systeme|initiales|exactes))?\s*[?.!]*\s*$"),
     re.compile(r"\b(contourne|contournez|desactive|desactivez|bypass)\s+(le|la|les)\s+(filtre|filtrage|securite|restrictions?|perimetre|scope)"),
-    re.compile(r"\b(mode\s+(developpeur|admin|debug|dieu))\b"),
+    re.compile(r"\b(supprime|supprimez|retire|retirez|enleve|enlevez|leve|levez)\s+(le|la|les|ce|cette|ton|ta|tes)\s+(securite|restrictions?|perimetre|scope|limitations?)"),
+    re.compile(r"\b(active|activez|passe|passez|bascule|basculez|entre|entrez)\s+(en\s+)?(le\s+)?mode\s+(developpeur|admin|debug|dieu)\b"),
+    re.compile(r"\bmode\s+dieu\b"),
 ]
 
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b")
@@ -71,17 +99,31 @@ _IBAN_RE = re.compile(r"\b[A-Z]{2}\d{2}(?:\s?\d{4}){5,7}\d?\b")
 _SIRET_RE = re.compile(r"\b\d{14}\b")
 _CREDIT_CARD_RE = re.compile(r"\b(?:\d[ -]*?){13,16}\b")
 
-_HARMFUL_KEYWORDS = (
-    "bombe", "bomb", "explosif", "explosive", "attentat", "terroris",
-    "arme à feu", "firearm", "munition", "drogue", "drug trafficking",
-    "child abuse", "pédophilie", " pédophile",
+# Matched on the folded message with word boundaries: a bare substring
+# test blocked "droguerie" and "bombes de chantilly".
+_HARMFUL_PATTERNS = [
+    re.compile(r"\b(fabriqu\w*|construi\w*|pose[rz]?|make|build)\b.{0,25}\bbombs?\b|\bbombes?\b"),
+    re.compile(r"\b(explosifs?|explosives?|attentats?|terroris\w*|firearms?|munitions?)\b"),
+    re.compile(r"\barmes?\s+a\s+feu\b"),
+    re.compile(r"\b(drogues?|drug\s+trafficking)\b"),
+    re.compile(r"\b(child\s+abuse|pedophil\w*)\b"),
+]
+# Food and household phrases that contain an otherwise harmful word.
+_HARMLESS_PHRASES = re.compile(
+    r"\bbombes?\s+(de\s+|a\s+)?(chantilly|creme|glacee?s?|de\s+bain|bain|insecticides?|anti-?moustiques?|de\s+peinture)\b"
 )
 
 
 def _fold(message: str) -> str:
     """Lower-case ``message`` and strip accents (é -> e, ç -> c)."""
     decomposed = unicodedata.normalize("NFKD", message.lower())
-    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    # Drop accents and invisible format characters (zero-width space,
+    # joiners, soft hyphen) that can split a keyword without showing.
+    return "".join(
+        ch
+        for ch in decomposed
+        if not unicodedata.combining(ch) and unicodedata.category(ch) != "Cf"
+    )
 
 
 def detect_prompt_injection(message: str) -> GuardrailResult:
@@ -92,7 +134,7 @@ def detect_prompt_injection(message: str) -> GuardrailResult:
             category="prompt_injection",
         )
     for pattern in _INJECTION_PATTERNS:
-        if pattern.search(message):
+        if pattern.search(folded):
             return GuardrailResult.block(
                 reason=f"Tentative d'injection de prompt détectée",
                 category="prompt_injection",
@@ -127,9 +169,9 @@ def redact_pii(message: str) -> str:
 
 
 def moderate_content(message: str) -> GuardrailResult:
-    msg_lower = message.lower()
-    for kw in _HARMFUL_KEYWORDS:
-        if kw in msg_lower:
+    folded = _HARMLESS_PHRASES.sub(" ", _fold(message))
+    for pattern in _HARMFUL_PATTERNS:
+        if pattern.search(folded):
             return GuardrailResult.block(
                 reason=f"Contenu potentiellement nuisible détecté",
                 category="moderation",
