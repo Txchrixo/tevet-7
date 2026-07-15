@@ -40,8 +40,11 @@ class SqliteConnector(Connector):
     available.
     """
 
-    def __init__(self, engine: AsyncEngine | None = None) -> None:
+    def __init__(
+        self, engine: AsyncEngine | None = None, schema: dict | None = None
+    ) -> None:
         self._engine = engine
+        self._schema = schema  # None: load app/schema.yaml
 
     # ── engine plumbing ──────────────────────────────────────────────────────
     @property
@@ -52,7 +55,9 @@ class SqliteConnector(Connector):
 
     # ── schema discovery ─────────────────────────────────────────────────────
     def get_schema(self) -> dict:
-        """Load and return ``app/schema.yaml`` as a dict."""
+        """Return the schema given at construction, else ``app/schema.yaml``."""
+        if self._schema is not None:
+            return self._schema
         with _SCHEMA_PATH.open("r", encoding="utf-8") as fh:
             return yaml.safe_load(fh)
 
@@ -90,7 +95,13 @@ class SqliteConnector(Connector):
             )
 
         # Read-only + time limit enforced by the database itself.
-        columns, rows = await run_readonly_sqlite(self.engine, sql, params)
+        # Only the business tables declared in schema.yaml are readable: the
+        # control-plane tables in the same file (users, tenants, tenant
+        # connection settings, traces...) are refused by SQLite itself.
+        readable = {t["name"] for t in self.get_schema().get("tables", [])}
+        columns, rows = await run_readonly_sqlite(
+            self.engine, sql, params, readable_tables=readable
+        )
         rowcount = len(rows)
         return QueryResult(
             columns=columns,

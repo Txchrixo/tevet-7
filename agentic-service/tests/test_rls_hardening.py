@@ -16,6 +16,8 @@ Covered:
 7. Database-level guards: time limit, read-only mode, value size cap.
 8. Legacy body identity: off by default, refused in production.
 9. CTEs: a WITH clause nested in a subquery cannot hide a real table.
+11. SQLite itself refuses tables outside the schema, even for SQL that
+    skipped the rewriter.
 10. Endpoints that used to trust ``?admin=true`` or had no auth at all.
 """
 
@@ -62,12 +64,14 @@ _SEED = [
     "CREATE TABLE order_items (id INTEGER PRIMARY KEY, producer_id INTEGER, product_id INTEGER)",
     "CREATE TABLE regions (id INTEGER PRIMARY KEY, name TEXT)",
     "CREATE TABLE categories (id INTEGER PRIMARY KEY, name TEXT)",
+    "CREATE TABLE users (id INTEGER PRIMARY KEY, password_hash TEXT)",
     f"INSERT INTO producers VALUES ({ME}, 'me@x.fr'), ({OTHER}, 'other@x.fr')",
     f"INSERT INTO products VALUES (1, {ME}, 'oeufs'), (2, {ME}, 'miel'), (3, {OTHER}, 'vin')",
     f"INSERT INTO orders VALUES (10, {ME}, 5.0), (11, {OTHER}, 7.0), (12, {OTHER}, 9.0)",
     f"INSERT INTO order_items VALUES (100, {ME}, 1), (101, {OTHER}, 3), (102, {OTHER}, 2)",
     "INSERT INTO regions VALUES (1, 'Savoie')",
     "INSERT INTO categories VALUES (1, 'legumes')",
+    "INSERT INTO users VALUES (1, 'secret-hash')",
 ]
 
 
@@ -80,7 +84,7 @@ async def connector() -> SqliteConnector:
     async with engine.begin() as conn:
         for stmt in _SEED:
             await conn.execute(text(stmt))
-    yield SqliteConnector(engine=engine)
+    yield SqliteConnector(engine=engine, schema=SCHEMA)
     await engine.dispose()
 
 
@@ -357,3 +361,40 @@ def test_traces_require_authentication(monkeypatch, path: str) -> None:
     client = _api_client(monkeypatch, allow_legacy=True)
     assert client.get(path).status_code == 401
     assert client.get(path, headers={"Authorization": "Bearer not-a-jwt"}).status_code == 401
+
+
+# ── 11. Database-enforced table allowlist ────────────────────────────────────
+# These queries are sent straight to the connector, as if a future bug let
+# them through the rewriter: SQLite's authorizer must still refuse them.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT password_hash FROM users",
+        "SELECT COUNT(*) FROM users",
+        "SELECT COUNT(*) FROM orders WHERE EXISTS (SELECT 1 FROM users)",
+        "SELECT * FROM (SELECT password_hash FROM users)",
+        "SELECT * FROM main.users",
+        "SELECT name FROM sqlite_master",
+        "SELECT * FROM pragma_table_info('users')",
+    ],
+)
+async def test_sqlite_refuses_tables_outside_the_schema(connector, sql: str) -> None:
+    with pytest.raises(Exception, match="not authorized|prohibited"):
+        await connector.execute_readonly_query(sql)
+
+
+@pytest.mark.asyncio
+async def test_authorizer_keeps_ctes_working_and_is_removed_afterwards(connector) -> None:
+    rows = (await connector.execute_readonly_query(
+        "WITH RECURSIVE n AS (SELECT 1 AS x UNION ALL SELECT x + 1 FROM n WHERE x < 3) "
+        "SELECT COUNT(*) FROM n"
+    )).rows
+    assert rows == [[3]]
+    with pytest.raises(Exception):
+        await connector.execute_readonly_query("SELECT * FROM users")
+    # The app's own connection can still read its tables afterwards.
+    async with connector.engine.connect() as conn:
+        assert (await conn.execute(text("SELECT COUNT(*) FROM users"))).scalar() == 1
