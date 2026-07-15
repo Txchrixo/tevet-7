@@ -129,9 +129,9 @@ Restart the service. The startup log should now show `Tracer active: LangfuseTra
 1. Log in as `marie@tevet7.dev / tevet7demo`.
 2. Ask "Quels sont mes 5 produits les plus vendus ce mois-ci ?"
 3. Open Langfuse → **Traces**. You should see a single trace with:
-   - A generation span for the orchestrator's first LLM call.
    - Tool spans for `sql_read_tool` (with the rewritten SQL).
-   - Cost + latency + token counts.
+   - Latency and token counts. Token counts are only non-zero when an LLM key
+     is set: the rule-based path used by the demo makes no LLM call.
 
 ### 6.4 (Optional) Self-host Langfuse
 
@@ -165,15 +165,15 @@ The FastAPI auto-docs (`/docs` and `/redoc`) are exposed by default. For product
 
 ## 8. Post-deploy verification checklist
 
-- [ ] `curl https://<backend>/health` returns `{"status":"ok",...}`.
+- [ ] The backend's latest deployment is healthy in Railway (its health check hits `/ready`). The backend has no public domain, so it cannot be curled from outside.
 - [ ] `curl https://<frontend>/` returns the auth screen HTML.
 - [ ] Login as `marie@tevet7.dev / tevet7demo` succeeds (JWT issued).
 - [ ] A "Quels sont mes 5 produits les plus vendus ce mois-ci ?" question returns 5 products with `producer_id = 42` in the SQL (visible in the inspector).
 - [ ] Login as `pierre@tevet7.dev` returns producer 99's data — NOT producer 42's.
 - [ ] Login as `admin@tevet7.dev` shows the admin console with tenant stats.
 - [ ] Langfuse shows a trace for each chat request.
-- [ ] The 8 security tests pass: `cd agentic-service && pytest tests/test_sql_security.py -v`.
-- [ ] The 39-case eval passes: `cd agentic-service && python3 -m eval.eval`.
+- [ ] The security tests pass: `cd agentic-service && pytest tests/test_sql_security.py tests/test_rls_hardening.py -v`.
+- [ ] The 39-case eval passes against a local backend (see `agentic-service/eval/README.md`). It needs `ALLOW_LEGACY_BODY_IDENTITY=true`, which the deployed backend refuses, so it is not run against Railway.
 
 ---
 
