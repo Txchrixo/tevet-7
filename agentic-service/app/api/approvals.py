@@ -170,7 +170,6 @@ def _approval_summary(row: Any, onboarding_row: Any | None = None) -> dict[str, 
     """Project an approval_requests row + (optional) onboarding row into the
     list-endpoint summary shape."""
     analysis = _parse_agent_analysis(row.agent_analysis)
-    confidence = (analysis or {}).get("confidence") if analysis else None
     out = {
         "id": row.id,
         "onboarding_id": row.onboarding_id,
@@ -179,7 +178,6 @@ def _approval_summary(row: Any, onboarding_row: Any | None = None) -> dict[str, 
         "siret": onboarding_row.siret if onboarding_row else None,
         "proposed_decision": row.proposed_decision,
         "proposed_reason": row.proposed_reason,
-        "confidence": confidence,
         "status": row.status,
         "decided_by": row.decided_by,
         "decided_at": _iso(row.decided_at),
@@ -239,7 +237,7 @@ async def list_approvals(
     """List approval requests for the tenant (admin only).
 
     Returns ``[{id, onboarding_id, legal_name, siret, proposed_decision,
-    proposed_reason, confidence, status, created_at, agent_analysis}]``.
+    proposed_reason, status, created_at, agent_analysis}]``.
 
     The ``agent_analysis`` field is included so the admin UI can render the
     agent's checks + issues inline without a second round-trip to

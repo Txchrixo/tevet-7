@@ -161,7 +161,6 @@ class OpsAnalysis:
     issues: list[OpsIssue] = field(default_factory=list)
     proposed_decision: str = "approve"  # "approve" | "reject" | "request_info"
     proposed_reason: str = ""
-    confidence: int = 100  # 0-100, 100 if no issues
     checks: list[OpsCheck] = field(default_factory=list)
     onboarding_id: int | None = None
     legal_name: str | None = None
@@ -175,7 +174,6 @@ class OpsAnalysis:
             "issues": [asdict(i) for i in self.issues],
             "proposed_decision": self.proposed_decision,
             "proposed_reason": self.proposed_reason,
-            "confidence": self.confidence,
             "checks": [asdict(c) for c in self.checks],
             "onboarding_id": self.onboarding_id,
             "legal_name": self.legal_name,
@@ -328,6 +326,7 @@ class OpsCopilotAgent:
         sub-spans (one per check + aggregation + recommendation). The
         returned ``OpsAnalysis.analyzed_at`` matches the trace timestamp.
         """
+        started_at = time.monotonic()
         legal_name = (onboarding.get("legal_name") or "").strip() or "<inconnu>"
         siret = (onboarding.get("siret") or "").strip()
         onboarding_id = onboarding.get("id")
@@ -392,7 +391,6 @@ class OpsCopilotAgent:
 
         # ── Sub-step 5: aggregation ──
         agg_span = self.tracer.start_span(ctx, "ops_aggregation")
-        confidence = max(0, 100 - 20 * len(issues))
         n_blockers = sum(1 for i in issues if i.severity == "blocker")
         n_missing = sum(1 for i in issues if i.severity == "missing")
         self.tracer.end_span(
@@ -400,7 +398,6 @@ class OpsCopilotAgent:
             issues_count=len(issues),
             blockers=n_blockers,
             missing=n_missing,
-            confidence=confidence,
         )
 
         # ── Sub-step 6: recommendation ──
@@ -411,15 +408,14 @@ class OpsCopilotAgent:
         self.tracer.end_span(
             ctx, rec_span, status="ok",
             proposed_decision=proposed_decision,
-            confidence=confidence,
         )
 
         self.tracer.end_span(
             ctx, root_span, status="ok",
             proposed_decision=proposed_decision,
-            confidence=confidence,
             issues_count=len(issues),
         )
+        latency_ms = int((time.monotonic() - started_at) * 1000)
         trace_id = await self.tracer.end_trace(
             ctx,
             {
@@ -427,11 +423,12 @@ class OpsCopilotAgent:
                 "sql": None,
                 "intent": "ops_onboarding_analysis",
                 "refused": False,
-                "tokens_in": 200,
-                "tokens_out": 120,
-                "latency_ms": 0,
+                # Rule-based checks: no LLM call, so no tokens.
+                "tokens_in": 0,
+                "tokens_out": 0,
+                "latency_ms": latency_ms,
                 "tool_calls": [
-                    {"name": "ops_copilot_analyze", "latency_ms": 0, "success": True}
+                    {"name": "ops_copilot_analyze", "latency_ms": latency_ms, "success": True}
                 ],
                 "steps": [
                     {"index": i + 1, "title": c.name, "detail": c.detail, "status": c.status}
@@ -444,7 +441,6 @@ class OpsCopilotAgent:
             issues=issues,
             proposed_decision=proposed_decision,
             proposed_reason=proposed_reason,
-            confidence=confidence,
             checks=checks,
             onboarding_id=onboarding_id,
             legal_name=legal_name,
@@ -499,7 +495,7 @@ class OpsCopilotAgent:
             # algorithmic + existence checks). We surface the Luhn
             # inconsistency in the check detail so the human reviewer
             # can investigate, but we do NOT add an issue (so it does
-            # not affect the proposed_decision or the confidence). This
+            # not affect the proposed_decision). This
             # also avoids double-penalising dossiers whose SIRET was
             # validated by SIRENE but happens to fail the local Luhn
             # checksum (e.g. seed data with placeholder SIRETs).

@@ -159,7 +159,7 @@ class AgentResponse:
     trace_url: str | None = None
     # Phase 4 - Ops Copilot HITL: when the intent is ``ops_analysis``, this
     # field carries the full ``OpsAnalysis.to_dict()`` (issues,
-    # proposed_decision, proposed_reason, confidence, checks, …) so the
+    # proposed_decision, proposed_reason, checks, …) so the
     # chat endpoint can surface it in the JSON response. ``None`` for all
     # other intents.
     ops_analysis: dict[str, Any] | None = None
@@ -2096,8 +2096,7 @@ class AgentOrchestrator:
                 title="Pré-analyse Ops Copilot",
                 detail=(
                     f"Décision proposée : {analysis.proposed_decision} "
-                    f"(confiance {analysis.confidence} %, "
-                    f"{len(analysis.issues)} issue(s) détectée(s))."
+                    f"({len(analysis.issues)} point(s) à vérifier)."
                 ),
                 status="ok",
                 duration_ms=int((time.monotonic() - t) * 1000),
@@ -2106,7 +2105,6 @@ class AgentOrchestrator:
         self.tracer.end_span(
             ctx, span, status="ok",
             proposed_decision=analysis.proposed_decision,
-            confidence=analysis.confidence,
             issues_count=len(analysis.issues),
             trace_id=analysis.trace_id,
         )
@@ -2159,8 +2157,8 @@ class AgentOrchestrator:
             SecurityCheck(
                 "Décision proposée",
                 "ok" if analysis.proposed_decision == "approve" else "warning",
-                f"{analysis.proposed_decision} (confiance {analysis.confidence} %) - "
-                f"en attente de validation humaine",
+                f"{analysis.proposed_decision} ({len(analysis.issues)} point(s) "
+                f"à vérifier) - en attente de validation humaine",
             ),
         ]
 
@@ -2199,7 +2197,6 @@ class AgentOrchestrator:
             f"**Pré-analyse du dossier « {analysis.legal_name} »**",
             "",
             f"- **Décision proposée** : {decision_label}",
-            f"- **Confiance** : {analysis.confidence} %",
             f"- **SIRET** : `{analysis.siret}`",
             f"- **Issues détectées** : {len(analysis.issues)}",
             "",

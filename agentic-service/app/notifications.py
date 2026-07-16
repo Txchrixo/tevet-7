@@ -60,14 +60,14 @@ def welcome_email(name: str, email: str) -> EmailMessage:
     )
 
 
-def approval_request_email(email: str, legal_name: str, proposed: str, confidence: int) -> EmailMessage:
+def approval_request_email(email: str, legal_name: str, proposed: str, issues_count: int) -> EmailMessage:
     return EmailMessage(
         to=email,
         subject=f"[Tevet-7] Dossier à valider : {legal_name}",
         body_text=(
             f"Un nouveau dossier d'onboarding nécessite votre attention.\n\n"
             f"Producteur : {legal_name}\n"
-            f"Recommandation : {proposed} (confiance {confidence}%)\n\n"
+            f"Recommandation : {proposed} ({issues_count} point(s) à vérifier)\n\n"
             f"Connectez-vous à Tevet-7 pour valider ou refuser ce dossier.\n\n"
             f"- L'équipe Tevet-7"
         ),
@@ -156,8 +156,8 @@ def notify_welcome(name: str, email: str) -> None:
     asyncio.create_task(send_email(welcome_email(name, email)))
 
 
-def notify_approval_request(email: str, legal_name: str, proposed: str, confidence: int) -> None:
-    asyncio.create_task(send_email(approval_request_email(email, legal_name, proposed, confidence)))
+def notify_approval_request(email: str, legal_name: str, proposed: str, issues_count: int) -> None:
+    asyncio.create_task(send_email(approval_request_email(email, legal_name, proposed, issues_count)))
 
 
 def notify_approval_decided(email: str, legal_name: str, decision: str) -> None:

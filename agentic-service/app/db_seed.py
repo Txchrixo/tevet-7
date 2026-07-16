@@ -1577,9 +1577,9 @@ async def _seed_onboardings(engine: AsyncEngine) -> None:
             "trace_id": analysis.trace_id,
         })
         logger.info(
-            "Onboarding seed - id=%d legal_name=%r proposed=%s confidence=%d trace_id=%s",
+            "Onboarding seed - id=%d legal_name=%r proposed=%s issues=%d trace_id=%s",
             ob_id, ob["legal_name"], analysis.proposed_decision,
-            analysis.confidence, analysis.trace_id,
+            len(analysis.issues), analysis.trace_id,
         )
 
     # 3) Insert the 4 approval_requests rows.
